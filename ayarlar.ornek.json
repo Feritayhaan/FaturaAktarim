@@ -7,5 +7,15 @@
     "Kullanici": "",
     "Sifre": "",
     "IslenenSaklamaGun": 30,
-    "HataliSaklamaGun": 0
+    "HataliSaklamaGun": 0,
+    "Servis": {
+        "Aktif": false,
+        "Adres": "https://integration.teknobit.com.tr/integration.asmx",
+        "Kullanici": "",
+        "Sifre": "",
+        "Yon": "",
+        "Saat": "07:00",
+        "GeriGun": 10,
+        "Limit": 500
+    }
 }

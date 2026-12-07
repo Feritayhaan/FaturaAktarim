@@ -10,13 +10,18 @@
   - Islenen klasorundeki ZIP'ler IslenenSaklamaGun (varsayilan 30) gun sonra otomatik silinir.
     Hatali klasoru HataliSaklamaGun ile (varsayilan 0 = hic silinmez).
 
+  - Ayarlarda "Servis" aciksa faturalari gunde bir kez ICE / Teknobit web servisinden (integration.asmx) de ceker:
+    indirilen XML'ler bir ZIP'e konur ve yukaridaki ZIP akisiyla ayni sekilde islenir.
+
   Kullanim:
-    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1            (normal calisma)
-    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -Deneme    (sadece oku/say, SQL'e yazma, ZIP'i tasima)
+    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1                (normal calisma)
+    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -Deneme        (sadece oku/say, SQL'e yazma, ZIP'i tasima)
+    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -ServisSimdi   (servisten saati beklemeden hemen cek)
 #>
 param(
     [string]$AyarDosyasi = (Join-Path $PSScriptRoot 'ayarlar.json'),
-    [switch]$Deneme
+    [switch]$Deneme,
+    [switch]$ServisSimdi
 )
 
 $ErrorActionPreference = 'Stop'
@@ -442,6 +447,252 @@ function Invoke-Zip($Zip, $Conn, $Schema) {
     }
 }
 
+# ---------------------------------------------------------------- web servisi (ICE / Teknobit integration.asmx)
+# Akis: Login -> GetInvoice (gun gun, her yon icin) -> Logout. Yanittaki CONTENT = base64 UBL XML (ya da ZIP).
+# Indirilenler Gecici'de bir ZIP'e konur; bu ZIP Gelen'e atilmis gibi islenir (UUID kontrolu, transaction, Islenen/Hatali).
+# Her gun son GeriGun gunu yeniden taranir: gec dusen faturalar da yakalanir, tabloda olanlar UUID ile atlanir.
+# Okunmus/islenmis faturalar da istenir (READ_INCLUDED/PROCESSED_INCLUDED = true): portal ya da baska bir
+# program faturayi "okundu" yapsa bile tabloya yine gelir.
+$TNS = 'http://tempuri.org/'
+# PowerShell 5.1 / eski .NET varsayilan olarak TLS 1.2 acmayabilir
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$servisAyar = Get-Ayar 'Servis' $null
+function Get-ServisAyar([string]$Ad, $Varsayilan) {
+    if ($null -eq $servisAyar) { return $Varsayilan }
+    if (($servisAyar.PSObject.Properties.Name -contains $Ad) -and ("$($servisAyar.$Ad)" -ne '')) { return $servisAyar.$Ad }
+    return $Varsayilan
+}
+$servisAktif = [bool](Get-ServisAyar 'Aktif' $false)
+$servisDurumYolu = Join-Path $dir.Log 'servis_durum.txt'
+
+function Read-ServisDurum {
+    $d = @{ SonBasarili = $null; SonDeneme = $null }
+    if (-not (Test-Path -LiteralPath $servisDurumYolu)) { return $d }
+    foreach ($satir in [IO.File]::ReadAllLines($servisDurumYolu)) {
+        $p = $satir.Split('=', 2)
+        if ($p.Count -ne 2 -or -not $d.ContainsKey($p[0].Trim())) { continue }
+        $t = [datetime]::MinValue
+        if ([datetime]::TryParseExact($p[1].Trim(), 'yyyy-MM-dd HH:mm:ss', $INV, [Globalization.DateTimeStyles]::None, [ref]$t)) { $d[$p[0].Trim()] = $t }
+    }
+    return $d
+}
+function Save-ServisDurum($Durum) {
+    $satirlar = foreach ($k in 'SonBasarili', 'SonDeneme') {
+        if ($Durum[$k]) { '{0}={1}' -f $k, $Durum[$k].ToString('yyyy-MM-dd HH:mm:ss', $INV) }
+    }
+    [IO.File]::WriteAllLines($servisDurumYolu, [string[]]@($satirlar | Where-Object { $_ }), $UTF8)
+}
+
+# Gunde bir kez, ayardaki saatten sonra. Basarisiz denemeden sonra 1 saat bekler (yanlis sifreyle her 5 dk'da bir deneyip hesabi kilitlemesin).
+function Test-ServisZamani {
+    if (-not $servisAktif) { return $false }
+    if ($ServisSimdi) { return $true }
+    $simdi = Get-Date
+    $saat = [timespan]::Zero
+    if (-not [timespan]::TryParse([string](Get-ServisAyar 'Saat' '07:00'), [ref]$saat)) { $saat = [timespan]'07:00' }
+    if ($simdi.TimeOfDay -lt $saat) { return $false }
+    $d = Read-ServisDurum
+    if ($d.SonBasarili -and $d.SonBasarili.Date -ge $simdi.Date) { return $false }
+    if ($d.SonDeneme -and ($simdi - $d.SonDeneme).TotalMinutes -lt 60) { return $false }
+    return $true
+}
+
+function Find-Yerel($Node, [string]$Ad) {
+    if ($null -eq $Node) { return $null }
+    return , $Node.SelectSingleNode(".//*[local-name()='$Ad']")     # virgul: XmlNode pipeline'da acilmasin
+}
+function Get-YerelTxt($Node, [string]$Ad) {
+    $x = Find-Yerel $Node $Ad
+    if ($null -eq $x) { return $null }
+    return $x.InnerText.Trim()
+}
+
+# SOAP 1.1 zarfi. $Govde: metot elemani (xmlns tempuri). Icinde <OTURUM/> varsa yerine Login'den donen oturum basligi konur.
+function New-SoapZarf([string]$Govde, $Oturum) {
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    $doc.LoadXml('<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>' + $Govde + '</soap:Body></soap:Envelope>')
+    $yer = $doc.SelectSingleNode("//*[local-name()='OTURUM']")
+    if ($null -ne $yer) { [void]$yer.ParentNode.ReplaceChild($doc.ImportNode($Oturum, $true), $yer) }
+    return , $doc
+}
+
+function Send-Soap([string]$Islem, [Xml.XmlDocument]$Zarf) {
+    $bayt = $UTF8.GetBytes($Zarf.OuterXml)
+    $req = [Net.HttpWebRequest]::Create([string](Get-ServisAyar 'Adres' 'https://integration.teknobit.com.tr/integration.asmx'))
+    $req.Method = 'POST'
+    $req.ContentType = 'text/xml; charset=utf-8'
+    $req.Headers.Add('SOAPAction', '"' + $TNS + $Islem + '"')
+    $req.Timeout = 120000; $req.ReadWriteTimeout = 600000
+    $req.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
+    $resp = $null
+    try {
+        $s = $req.GetRequestStream(); $s.Write($bayt, 0, $bayt.Length); $s.Close()
+        $resp = $req.GetResponse()
+    } catch {
+        # SOAP hatalari HTTP 500 ile gelir: govdeyi yine de oku
+        $we = $_.Exception
+        while ($null -ne $we -and -not ($we -is [Net.WebException])) { $we = $we.InnerException }
+        if ($null -eq $we -or $null -eq $we.Response) {
+            $ic = $_.Exception; while ($ic.InnerException) { $ic = $ic.InnerException }
+            throw "Servise bağlanılamadı ($Islem): $($ic.Message)"
+        }
+        $resp = $we.Response
+    }
+    try {
+        $kod = [int]$resp.StatusCode
+        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), $UTF8)
+        $metin = $sr.ReadToEnd(); $sr.Close()
+    } finally { $resp.Close() }
+
+    $cevap = New-Object System.Xml.XmlDocument
+    $cevap.XmlResolver = $null
+    try { $cevap.LoadXml($metin) }
+    catch {
+        $kisa = ($metin -replace '\s+', ' ').Trim(); if ($kisa.Length -gt 300) { $kisa = $kisa.Substring(0, 300) + '...' }
+        throw "Servis ($Islem) XML olmayan yanıt döndü (HTTP $kod): $kisa"
+    }
+    $fault = $cevap.SelectSingleNode("//*[local-name()='Fault']")
+    if ($null -ne $fault) {
+        $fs = Get-YerelTxt $fault 'faultstring'; if (-not $fs) { $fs = $fault.InnerText.Trim() }
+        throw "Servis hatası ($Islem): $fs"
+    }
+    if ($kod -ge 400) { throw "Servis ($Islem) HTTP $kod döndü." }
+    return , $cevap
+}
+
+# Yanit "basarisiz" diyorsa (isSuccecss = false; WSDL'deki yazim boyle) hata mesajiyla durur
+function Assert-ServisBasari($Sonuc, [string]$Islem) {
+    $b = $Sonuc.SelectSingleNode("*[local-name()='isSuccecss' or local-name()='isSuccess' or local-name()='IsSuccess']")
+    if ($null -eq $b -or $b.InnerText.Trim() -ine 'false') { return }
+    $e = Find-Yerel $Sonuc 'Exception_Type'
+    $mesaj = Get-YerelTxt $e 'Message'; $kod = Get-YerelTxt $e 'Error_Code'
+    if (-not $mesaj) { $mesaj = 'sebep belirtilmedi' }
+    throw "Servis $Islem başarısız: $mesaj$(if ($kod) { " (kod $kod)" })"
+}
+
+function Connect-Servis {
+    $kul = [string](Get-ServisAyar 'Kullanici' ''); $sif = [string](Get-ServisAyar 'Sifre' '')
+    if (-not $kul -or -not $sif) { throw 'ayarlar.json içinde Servis.Kullanici / Servis.Sifre boş.' }
+    $esc = { param($v) [Security.SecurityElement]::Escape($v) }
+    $govde = '<Login xmlns="http://tempuri.org/"><_Login_Request><UserName>' + (& $esc $kul) + '</UserName><Password>' + (& $esc $sif) +
+             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.3.0</Application_Version></_Login_Request></Login>'
+    $c = Send-Soap 'Login' (New-SoapZarf $govde $null)
+    $sonuc = Find-Yerel $c 'LoginResult'
+    if ($null -eq $sonuc) { throw 'Servis Login yanıtı boş.' }
+    Assert-ServisBasari $sonuc 'Login'
+    $oturum = Find-Yerel $sonuc 'Login_Request_Header'
+    if ($null -eq $oturum) { throw 'Servis Login yanıtında oturum bilgisi (Login_Request_Header) yok.' }
+    return , $oturum
+}
+
+function Disconnect-Servis($Oturum) {
+    try { [void](Send-Soap 'Logout' (New-SoapZarf '<Logout xmlns="http://tempuri.org/"><OTURUM/></Logout>' $Oturum)) }
+    catch { Write-Log "Servis oturumu kapatılamadı (önemsiz): $($_.Exception.Message)" 'UYARI' }
+}
+
+# Bir tarih araligindaki faturalari $Liste'ye ekler. Sonuc LIMIT'e dayanirsa (eksik gelmis olabilir) araligi ikiye boler.
+function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$Yon, $Liste) {
+    $limit = [int](Get-ServisAyar 'Limit' 500)
+    $yonXml = if ($Yon) { '<DIRECTION>' + [Security.SecurityElement]::Escape($Yon) + '</DIRECTION>' } else { '' }
+    # Eleman sirasi WSDL'deki sirayla ayni olmali (LIMIT, ..., START_DATE, END_DATE, READ_INCLUDED, PROCESSED_INCLUDED, DIRECTION)
+    $govde = '<GetInvoice xmlns="http://tempuri.org/"><GetInvoiceRequest><OTURUM/><INVOICE_SEARCH_KEY>' +
+             "<LIMIT>$limit</LIMIT>" +
+             '<START_DATE>' + $Bas.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE>' +
+             '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE>' +
+             '<READ_INCLUDED>true</READ_INCLUDED><PROCESSED_INCLUDED>true</PROCESSED_INCLUDED>' + $yonXml +
+             '</INVOICE_SEARCH_KEY><HEADER_ONLY>false</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
+    $c = Send-Soap 'GetInvoice' (New-SoapZarf $govde $Oturum)
+    $sonuc = Find-Yerel $c 'GetInvoiceResult'
+    if ($null -eq $sonuc) { $sonuc = $c.DocumentElement }
+    Assert-ServisBasari $sonuc 'GetInvoice'
+    $faturalar = @($sonuc.SelectNodes(".//*[local-name()='INVOICE'][*[local-name()='UUID']]"))
+
+    $sureSn = [math]::Floor(($Bit - $Bas).TotalSeconds)
+    if ($faturalar.Count -ge $limit -and $sureSn -gt 3600) {
+        $orta = $Bas.AddSeconds([math]::Floor($sureSn / 2))
+        Get-ServisFaturalari $Oturum $Bas $orta $Yon $Liste
+        Get-ServisFaturalari $Oturum $orta.AddSeconds(1) $Bit $Yon $Liste
+        return
+    }
+    if ($faturalar.Count -ge $limit) {
+        Write-Log "Servis: $($Bas.ToString('dd.MM.yyyy HH:mm')) aralığında $limit fatura sınırına ulaşıldı, eksik gelmiş olabilir (Servis.Limit'i büyütün)." 'UYARI'
+    }
+    foreach ($f in $faturalar) { $Liste.Add($f) }
+}
+
+# Servisten ceker, faturalari ZIP olarak dondurur (FileInfo). Fatura yoksa $null.
+function Invoke-ServisCekim {
+    $bugun = (Get-Date).Date
+    $geriGun = [int](Get-ServisAyar 'GeriGun' 10)
+    if ($geriGun -lt 0) { $geriGun = 0 }
+    $bas = $bugun.AddDays(-$geriGun)
+    $durum = Read-ServisDurum
+    # Bilgisayar birkac gun kapali kaldiysa son basarili cekimden itibaren tara (en fazla 92 gun geriye)
+    if ($durum.SonBasarili -and $durum.SonBasarili.Date.AddDays(-1) -lt $bas) { $bas = $durum.SonBasarili.Date.AddDays(-1) }
+    if ($bas -lt $bugun.AddDays(-92)) { $bas = $bugun.AddDays(-92) }
+
+    $yonler = @(([string](Get-ServisAyar 'Yon' '')).Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ })
+    if (-not $yonler.Count) { $yonler = @('') }
+
+    $calisma = Join-Path $dir.Gecici ('servis_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $kok = Join-Path $calisma 'icerik'
+    $zipYolu = Join-Path $calisma ('servis_{0}.zip' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $sayi = 0; $bos = 0
+    $oturum = Connect-Servis
+    try {
+        foreach ($yon in $yonler) {
+            $klasor = switch ($yon) { 'IN' { 'servis_gelen' } 'OUT' { 'servis_giden' } '' { 'servis' } default { 'servis_' + $yon.ToLowerInvariant() } }
+            $hedef = Join-Path $kok $klasor
+            New-Item -ItemType Directory -Force -Path $hedef | Out-Null
+            $liste = New-Object System.Collections.Generic.List[object]
+            for ($g = $bas; $g -le $bugun; $g = $g.AddDays(1)) {
+                Get-ServisFaturalari $oturum $g $g.AddDays(1).AddSeconds(-1) $yon $liste
+            }
+            $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($f in $liste) {
+                $uuidNode = $f.SelectSingleNode("*[local-name()='UUID']")
+                $uuid = if ($uuidNode) { $uuidNode.InnerText.Trim() } else { $null }
+                if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
+                $b64 = $f.SelectSingleNode("*[local-name()='CONTENT']")
+                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) { $bos++; continue }
+                $bayt = [Convert]::FromBase64String($b64.InnerText.Trim())
+                $idNode = $f.SelectSingleNode("*[local-name()='ID']")
+                $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
+                $ad = ($ad -replace '[^\w\-]', '_')
+                # CONTENT bazen ZIP'lenmis gelir ("PK" ile baslar): ZIP olarak birakilir, Expand-ZipDeep acar
+                $uzanti = if ($bayt.Length -ge 2 -and $bayt[0] -eq 0x50 -and $bayt[1] -eq 0x4B) { '.zip' } else { '.xml' }
+                $dosya = Join-Path $hedef ($ad + $uzanti)
+                if (Test-Path -LiteralPath $dosya) { $dosya = Join-Path $hedef ($ad + '_' + $uuid + $uzanti) }
+                [IO.File]::WriteAllBytes($dosya, $bayt)
+                $sayi++
+            }
+        }
+    } catch {
+        if (Test-Path -LiteralPath $calisma) { Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue }
+        throw
+    } finally {
+        Disconnect-Servis $oturum
+    }
+
+    $aralik = '{0} - {1}' -f $bas.ToString('dd.MM.yyyy'), $bugun.ToString('dd.MM.yyyy')
+    $yonYazi = if ($yonler[0]) { ', yön: ' + ($yonler -join '+') } else { '' }
+    if ($bos) { Write-Log "Servis: $bos faturanın içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
+    if (-not $sayi) {
+        Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Log "Servis: $aralik tarandı$yonYazi, fatura yok."
+        return $null
+    }
+    [IO.Compression.ZipFile]::CreateFromDirectory($kok, $zipYolu)
+    Remove-Item -LiteralPath $kok -Recurse -Force
+    Write-Log "Servis: $aralik tarandı$yonYazi, $sayi fatura indirildi."
+    if ($Deneme) { return Get-Item -LiteralPath $zipYolu }      # Deneme: Gelen'e konmaz, sonra silinir
+    $gelenYolu = Join-Path $dir.Gelen ([IO.Path]::GetFileName($zipYolu))
+    Move-Item -LiteralPath $zipYolu -Destination $gelenYolu
+    Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
+    return Get-Item -LiteralPath $gelenYolu
+}
+
 # ---------------------------------------------------------------- saklama suresi temizligi
 # Sadece programin kendi tasidigi dosyalari siler: adi "yyyyMMdd_HHmmss_" ile baslayanlar.
 # Yas, bu onekteki islenme zamanina gore hesaplanir (dosyanin kopyalanma tarihine gore degil).
@@ -485,7 +736,28 @@ try {
     $zipler =@(Get-ChildItem -LiteralPath $dir.Gelen -File | Where-Object { $_.Extension -eq '.zip' } | Sort-Object LastWriteTime)
     $hazir = @($zipler | Where-Object { Test-FileReady $_ })
     if ($zipler.Count -gt $hazir.Count) { Write-Host "$($zipler.Count - $hazir.Count) ZIP henüz kopyalanıyor, sonraki turda alınacak." }
-    if (-not $hazir.Count) { Write-Host 'İşlenecek ZIP yok.'; return }
+
+    # Web servisi: gunde bir kez (ya da -ServisSimdi ile hemen). Cekilen ZIP bu turda islenir.
+    $servisZip = $null; $servisDenendi = $false
+    if ($ServisSimdi -and -not $servisAktif) { Write-Host 'Servis kapalı: ayarlar.json içinde "Servis" -> "Aktif": true yapın.' }
+    if (Test-ServisZamani) {
+        $servisDenendi = $true
+        $sd = Read-ServisDurum
+        if (-not $Deneme) { $sd.SonDeneme = Get-Date; Save-ServisDurum $sd }
+        try {
+            $servisZip = Invoke-ServisCekim
+            if (-not $Deneme) { $sd.SonBasarili = Get-Date; Save-ServisDurum $sd }
+        } catch {
+            $hataVar = $true
+            Write-Log "HATA Servis: $($_.Exception.Message)" 'HATA'
+        }
+    }
+    if ($servisZip) { $hazir += $servisZip }
+    if (-not $hazir.Count) {
+        if (-not $servisDenendi) { Write-Host 'İşlenecek ZIP yok.' }
+        if ($hataVar) { exit 1 }
+        return
+    }
 
     $conn = $null; $schema = $null
     try {
@@ -513,6 +785,10 @@ try {
     }
     if ($conn) { $conn.Close() }
 } finally {
+    # Deneme modunda servisten cekilen ZIP Gecici'de kalir; burada silinir
+    if ($Deneme -and $servisZip -and $servisZip.Directory.Parent.FullName -eq (Get-Item -LiteralPath $dir.Gecici).FullName) {
+        Remove-Item -LiteralPath $servisZip.DirectoryName -Recurse -Force -ErrorAction SilentlyContinue
+    }
     $kilit.Close()
     Remove-Item -LiteralPath $kilitYolu -Force -ErrorAction SilentlyContinue
 }

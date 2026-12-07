@@ -38,6 +38,21 @@ ZIP'i `Gelen` klasörüne atarsınız, program gerisini halleder. Ek kurulum ger
 
 Aynı ZIP'i yanlışlıkla iki kez atsan da sorun olmaz; tabloda olan faturalar tekrar eklenmez.
 
+### ZIP'le uğraşmadan: web servisinden otomatik çekme (ICE / Teknobit)
+
+Portaldan ZIP indirmek yerine program faturaları **her gün kendisi** entegratörün web servisinden çekebilir.
+
+1. `ayarlar.json`'u Not Defteri ile aç, `"Servis"` bölümünde şunları doldur, kaydet:
+   ```json
+   "Aktif": true,
+   "Kullanici": "servis kullanıcı adı",
+   "Sifre": "servis şifresi",
+   "Yon": "OUT",
+   ```
+   `Yon`: giden (kestiğimiz) faturalar için `OUT`, gelen (aldığımız) faturalar için `IN`, ikisi için `IN,OUT`.
+2. **Dene** – `C:\FaturaAktarim\Servisten_Cek.bat`'a çift tıkla. Pencerede `Servis: ... fatura indirildi` ve ardından `TAMAM` satırı görmelisin.
+3. Bu kadar. Görev Zamanlayıcı zaten kuruluysa program her gün saat **07:00**'den sonraki ilk turda son 10 günü tarar; tabloda olan faturaları atlar, yenileri yazar.
+
 ### Neye, nereden bakarım?
 
 | Merak ettiğin | Bakacağın yer |
@@ -52,6 +67,8 @@ Aynı ZIP'i yanlışlıkla iki kez atsan da sorun olmaz; tabloda olan faturalar 
 - **Hiçbir şey olmuyorsa:** `Calistir.bat`'a çift tıkla ve pencerede yazan mesajı oku.
 - **"Ayar dosyası bulunamadı" diyorsa:** 4. adımı yapmamışsın; `ayarlar.json` dosyası yok.
 - **"SQL bağlantısı / tablo hatası" diyorsa:** `ayarlar.json`'daki sunucu / veritabanı adı yanlış ya da bu Windows kullanıcısının SQL'e yetkisi yok.
+- **"Servis Login başarısız" diyorsa:** servis kullanıcı adı / şifresi yanlış. Program yanlış şifreyle hesabı kilitlemesin diye en fazla saatte bir dener.
+- **"Servise bağlanılamadı" diyorsa:** bilgisayarın internetini kontrol et. Entegratör servise sadece tanımlı IP adreslerinden izin veriyor olabilir; bu bilgisayarın dış IP'sini entegratöre bildir.
 
 ### Log nasıl görünür?
 
@@ -79,6 +96,7 @@ Log her ay için ayrı bir Markdown dosyasıdır (`Log\aktarim_YYYY-AA.md`). Git
 ```mermaid
 flowchart LR
     A[ZIP dosyası] -->|Gelen klasörüne atılır| B[FaturaAktarim.ps1]
+    S[Web servisi<br/>ICE / Teknobit] -->|günde bir kez<br/>XML'ler ZIP'lenir| B
     T[Görev Zamanlayıcı<br/>5 dakikada bir] --> B
     B --> C[ZIP açılır<br/>iç içe ZIP'ler dahil]
     C --> D[XML'ler okunur<br/>fatura olmayanlar atlanır]
@@ -99,12 +117,37 @@ flowchart LR
 6. **Taşı** – Başarılı ZIP `Islenen`'e, hatalı ZIP `Hatali`'ya gider; dosya adının başına işlenme zamanı eklenir (`20261127_094208_efatura.zip`). Hatanın sebebi yanındaki `.hata.txt`'de ve log'da yazar.
 7. **Temizle** – Her çalışmada `Islenen`'deki **30 günden eski** ZIP'ler silinir (bkz. [Saklama süreleri](#saklama-süreleri)).
 
+### Web servisi ayrıntıları
+
+- Servis: `integration.asmx` (SOAP 1.1, namespace `http://tempuri.org/`). Akış `Login` → `GetInvoice` → `Logout`.
+- Günde bir kez, `Servis.Saat`'ten sonraki ilk turda çalışır. Son başarılı çekim `Log\servis_durum.txt`'de tutulur. Hemen çekmek için `Servisten_Cek.bat` (ya da `FaturaAktarim.ps1 -ServisSimdi`).
+- Her çekimde son `GeriGun` (varsayılan 10) gün **gün gün** taranır. Bilgisayar günlerce kapalı kaldıysa son başarılı çekimden itibaren taranır (en fazla 92 gün geriye).
+- Okunmuş / işlenmiş faturalar da istenir (`READ_INCLUDED`, `PROCESSED_INCLUDED` = `true`): portaldan ya da başka bir programdan "okundu" yapılan fatura da tabloya gelir. Tekrarı UUID kontrolü engeller.
+- Bir aralıkta `Limit` kadar fatura dönerse (eksik gelmiş olabilir) aralık ikiye bölünüp yeniden sorulur.
+- Gelen `CONTENT` (base64) XML olarak yazılır; ZIP'lenmiş gelirse ZIP olarak bırakılır ve normal açma adımı açar.
+- İndirilenler `servis_YYYYMMDD_HHMMSS.zip` olarak `Gelen`'e konur ve aynı turda işlenir. `Klasor` kolonu: `servis_giden` / `servis_gelen`.
+- Başarısız denemeden sonra 1 saat beklenir (yanlış şifreyle hesap kilitlenmesin).
+- `-Deneme` ile birlikte: servisten çeker, sayar, SQL'e yazmaz, ZIP'i siler, `servis_durum.txt`'yi değiştirmez.
+
+| Ayar (`Servis` altında) | Varsayılan | Açıklama |
+|---|---|---|
+| `Aktif` | `false` | `true` → servisten çekme açık |
+| `Adres` | `https://integration.teknobit.com.tr/integration.asmx` | Servis adresi |
+| `Kullanici` / `Sifre` | – | Entegratörün verdiği servis kullanıcısı (portal kullanıcısından farklı olabilir) |
+| `Yon` | boş | `OUT` giden, `IN` gelen, `IN,OUT` ikisi. Boşsa servisin varsayılanı |
+| `Saat` | `07:00` | Bu saatten önce çekmez |
+| `GeriGun` | `10` | Her gün kaç gün geriye taranacağı |
+| `Limit` | `500` | Tek istekte en fazla fatura |
+
+> **Doğrulanmamış noktalar:** Alan adları entegratörün WSDL'ine göre yazıldı ama gerçek servise karşı denenmedi. `DIRECTION` değerlerinin (`IN`/`OUT`) ve e-Arşiv faturalarının `GetInvoice` ile gelip gelmediği entegratörün dokümanından doğrulanmalı. Test adresi (`integrationtest.teknobit.com.tr`) `*.iceteknoloji.com.tr` sertifikası sunuyor; HTTPS ile o adrese bağlanırken sertifika hatası alınır.
+
 ## Klasör yapısı
 
 ```
 FaturaAktarim/
 ├── FaturaAktarim.ps1      # Programın kendisi
 ├── Calistir.bat           # Elle çalıştırmak için (çift tık)
+├── Servisten_Cek.bat      # Web servisinden hemen çekmek için (çift tık)
 ├── Zamanlayici_Kur.ps1    # Otomatik çalışma (Görev Zamanlayıcı) kurulumu
 ├── ayarlar.ornek.json     # Ayar şablonu → ayarlar.json olarak kopyalanır
 ├── ayarlar.json           # Sizin sunucu / veritabanı bilgileriniz (git'e girmez)
@@ -114,7 +157,7 @@ FaturaAktarim/
 ├── Gelen/                 # ZIP'leri buraya atın
 ├── Islenen/               # Başarıyla aktarılan ZIP'ler  → 30 gün sonra silinir
 ├── Hatali/                # Aktarılamayan ZIP'ler + .hata.txt  → varsayılan: silinmez
-├── Log/                   # aktarim_YYYY-AA.md (Markdown log, ay başına bir dosya)
+├── Log/                   # aktarim_YYYY-AA.md (Markdown log, ay başına bir dosya), servis_durum.txt
 └── Gecici/                # Açma sırasında kullanılan geçici klasör (kendini temizler)
 ```
 
@@ -183,6 +226,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
    | `AnaKlasor` | Boşsa programın yanındaki `Gelen`/`Islenen`/... klasörleri kullanılır |
    | `IslenenSaklamaGun` | İşlenen ZIP'lerin kaç gün saklanacağı (varsayılan `30`, `0` = silme) |
    | `HataliSaklamaGun` | Hatalı ZIP'lerin kaç gün saklanacağı (varsayılan `0` = silme) |
+   | `Servis` | Web servisinden otomatik çekme (bkz. [Web servisi ayrıntıları](#web-servisi-ayrıntıları)) |
 
 3. Deneme (SQL'e yazmadan sadece sayar): `Gelen`'e bir ZIP atın, 20 sn bekleyin:
    ```powershell
@@ -199,12 +243,14 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 - `ayarlar.json` ve `Gelen` / `Islenen` / `Hatali` / `Log` klasörleri **`.gitignore`'da**: sunucu bilgileri ve fatura verileri (kişi adları, TCKN'ler) repoya girmez.
 - SQL kullanıcısı kullanacaksanız sadece bu tabloya yazma yetkisi olan ayrı bir kullanıcı açın; şifre `ayarlar.json`'da açık durur.
+- Servis şifresi de `ayarlar.json`'da açık durur. Mümkünse entegratörden sadece fatura okuma yetkisi olan ayrı bir servis kullanıcısı isteyin ve dosyanın NTFS izinlerini görevi çalıştıran kullanıcıyla sınırlayın.
 - XML'ler dış kaynak çözümlemesi kapalı (`XmlResolver = null`) okunur.
 
 ## Sürümler
 
 | Sürüm | Değişiklik |
 |---|---|
+| v1.3.0 | Faturaları ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
 | [v1.2.0](../../releases/tag/v1.2.0) | Log Markdown oldu (`Log\aktarim_YYYY-AA.md`: gün başlıkları, ✅ ℹ️ ⚠️ ❌ simgeleri); mesajlar Türkçe karakterli; bozuk ZIP için anlaşılır hata; README'ye adım adım "Basit anlatım" |
 | [v1.1.0](../../releases/tag/v1.1.0) | Çalışma klasörleri pakette hazır gelir. İşlenen ZIP'ler 30 gün sonra otomatik silinir (`IslenenSaklamaGun`); hatalı ZIP'ler için isteğe bağlı süre (`HataliSaklamaGun`); yarım kalan geçici klasörlerin temizliği |
 | [v1.0.0](../../releases/tag/v1.0.0) | İlk sürüm: ZIP → SQL aktarımı, UUID ile tekrar kontrolü, tek işlem (transaction), deneme modu, Görev Zamanlayıcı kurulumu |

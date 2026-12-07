@@ -20,6 +20,7 @@ Klasördeki dosyalar
   ayarlar.json          Sunucu / veritabanı / tablo ayarları (git'e girmez)
   ayarlar.ornek.json    Ayar şablonu
   Calistir.bat          Elle hemen çalıştırmak için (çift tıklayın)
+  Servisten_Cek.bat     Web servisinden hemen çekmek için (çift tıklayın)
   Zamanlayici_Kur.ps1   Otomatik çalışma (Görev Zamanlayıcı) kurulumu
   Gelen, Islenen, Hatali, Log, Gecici   Çalışma klasörleri (pakette boş gelir)
 
@@ -54,6 +55,24 @@ KURULUM (SQL Server'a erişen bilgisayarda)
      Oturum kapalıyken de çalışsın isterseniz:
        powershell -ExecutionPolicy Bypass -File .\Zamanlayici_Kur.ps1 -OturumKapaliykenDe
      Süreyi değiştirmek için: -Dakika 10      Kaldırmak için: -Kaldir
+
+WEB SERVİSİNDEN OTOMATİK ÇEKME (ICE / Teknobit)
+-----------------------------------------------
+  ZIP indirmek yerine program faturaları her gün kendisi web servisinden çekebilir.
+  ayarlar.json içindeki "Servis" bölümü:
+     "Aktif":     true  -> servisten çekme açık
+     "Adres":     https://integration.teknobit.com.tr/integration.asmx
+     "Kullanici", "Sifre":  entegratörün verdiği servis kullanıcısı
+     "Yon":       OUT = giden (kestiğimiz) faturalar, IN = gelen faturalar, IN,OUT = ikisi
+     "Saat":      Bu saatten sonraki ilk turda çeker (varsayılan 07:00), günde bir kez
+     "GeriGun":   Her gün kaç gün geriye taransın (varsayılan 10; tablodakiler UUID ile atlanır)
+     "Limit":     Tek istekte en fazla fatura (varsayılan 500)
+  Hemen denemek için: Servisten_Cek.bat (SQL'e yazmadan: Servisten_Cek.bat -Deneme)
+  İndirilenler servis_YYYYMMDD_HHMMSS.zip olarak Gelen'e konur ve ZIP'ler gibi işlenir.
+  Son başarılı çekim: Log\servis_durum.txt
+  Yanlış şifrede hesap kilitlenmesin diye başarısız denemeden sonra 1 saat beklenir.
+  Not: Entegratör servise sadece tanımlı IP'lerden izin veriyor olabilir; "Servise bağlanılamadı"
+  hatasında bu bilgisayarın dış IP'sini entegratöre bildirin.
 
 Tablo hakkında
   - Program tablonuzun kolonlarını kendisi okur. Kolon sırası önemli değil; Id IDENTITY,
