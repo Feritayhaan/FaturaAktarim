@@ -48,8 +48,10 @@ Portaldan ZIP indirmek yerine program faturaları **her gün kendisi** entegrat�
    "Kullanici": "servis kullanıcı adı",
    "Sifre": "servis şifresi",
    "Yon": "OUT",
+   "EArsiv": true,
    ```
-   `Yon`: giden (kestiğimiz) faturalar için `OUT`, gelen (aldığımız) faturalar için `IN`, ikisi için `IN,OUT`.
+   `Yon` e-Fatura içindir: giden (kestiğimiz) faturalar için `OUT`, gelen (aldığımız) faturalar için `IN`, ikisi için `IN,OUT`.
+   `EArsiv: true` → e-Arşiv faturaları da çekilir (e-Arşiv hep giden faturadır).
 2. **Dene** – `C:\FaturaAktarim\Servisten_Cek.bat`'a çift tıkla. Pencerede `Servis: ... fatura indirildi` ve ardından `TAMAM` satırı görmelisin.
 3. Bu kadar. Görev Zamanlayıcı zaten kuruluysa program her gün saat **07:00**'den sonraki ilk turda son 10 günü tarar; tabloda olan faturaları atlar, yenileri yazar.
 
@@ -119,13 +121,14 @@ flowchart LR
 
 ### Web servisi ayrıntıları
 
-- Servis: `integration.asmx` (SOAP 1.1, namespace `http://tempuri.org/`). Akış `Login` → `GetInvoice` → `Logout`.
+- Servis: `integration.asmx` (SOAP 1.1, namespace `http://tempuri.org/`). Akış `Login` → `GetInvoice` (e-Fatura) / `GetEArchive` (e-Arşiv) → `Logout`.
+- WSDL'de `LIMITSpecified`, `START_DATESpecified`, `END_DATESpecified`, `READ_INCLUDEDSpecified`, `PROCESSED_INCLUDEDSpecified` ayrı eleman olarak tanımlı; program her birini `true` gönderir (gönderilmezse servis o filtreyi yok sayabilir). `HEADER_ONLY` metin tipindedir: `N` = XML içeriği de gelsin.
 - Günde bir kez, `Servis.Saat`'ten sonraki ilk turda çalışır. Son başarılı çekim `Log\servis_durum.txt`'de tutulur. Hemen çekmek için `Servisten_Cek.bat` (ya da `FaturaAktarim.ps1 -ServisSimdi`).
 - Her çekimde son `GeriGun` (varsayılan 10) gün **gün gün** taranır. Bilgisayar günlerce kapalı kaldıysa son başarılı çekimden itibaren taranır (en fazla 92 gün geriye).
 - Okunmuş / işlenmiş faturalar da istenir (`READ_INCLUDED`, `PROCESSED_INCLUDED` = `true`): portaldan ya da başka bir programdan "okundu" yapılan fatura da tabloya gelir. Tekrarı UUID kontrolü engeller.
 - Bir aralıkta `Limit` kadar fatura dönerse (eksik gelmiş olabilir) aralık ikiye bölünüp yeniden sorulur.
 - Gelen `CONTENT` (base64) XML olarak yazılır; ZIP'lenmiş gelirse ZIP olarak bırakılır ve normal açma adımı açar.
-- İndirilenler `servis_YYYYMMDD_HHMMSS.zip` olarak `Gelen`'e konur ve aynı turda işlenir. `Klasor` kolonu: `servis_giden` / `servis_gelen`.
+- İndirilenler `servis_YYYYMMDD_HHMMSS.zip` olarak `Gelen`'e konur ve aynı turda işlenir. `Klasor` kolonu: `servis_efatura_giden` / `servis_efatura_gelen` / `servis_earsiv`.
 - Başarısız denemeden sonra 1 saat beklenir (yanlış şifreyle hesap kilitlenmesin).
 - `-Deneme` ile birlikte: servisten çeker, sayar, SQL'e yazmaz, ZIP'i siler, `servis_durum.txt`'yi değiştirmez.
 
@@ -134,12 +137,13 @@ flowchart LR
 | `Aktif` | `false` | `true` → servisten çekme açık |
 | `Adres` | `https://integration.teknobit.com.tr/integration.asmx` | Servis adresi |
 | `Kullanici` / `Sifre` | – | Entegratörün verdiği servis kullanıcısı (portal kullanıcısından farklı olabilir) |
-| `Yon` | boş | `OUT` giden, `IN` gelen, `IN,OUT` ikisi. Boşsa servisin varsayılanı |
+| `Yon` | boş | e-Fatura yönü: `OUT` giden, `IN` gelen, `IN,OUT` ikisi. Boşsa yön gönderilmez |
+| `EArsiv` | `false` | `true` → e-Arşiv faturaları da çekilir (`GetEArchive`) |
 | `Saat` | `07:00` | Bu saatten önce çekmez |
 | `GeriGun` | `10` | Her gün kaç gün geriye taranacağı |
 | `Limit` | `500` | Tek istekte en fazla fatura |
 
-> **Doğrulanmamış noktalar:** Alan adları entegratörün WSDL'ine göre yazıldı ama gerçek servise karşı denenmedi. `DIRECTION` değerlerinin (`IN`/`OUT`) ve e-Arşiv faturalarının `GetInvoice` ile gelip gelmediği entegratörün dokümanından doğrulanmalı. Test adresi (`integrationtest.teknobit.com.tr`) `*.iceteknoloji.com.tr` sertifikası sunuyor; HTTPS ile o adrese bağlanırken sertifika hatası alınır.
+> **Doğrulanmamış noktalar:** İstek yapısı ICE servisinin WSDL'ine göre yazıldı ama gerçek servise karşı denenmedi. WSDL `DIRECTION` ve `HEADER_ONLY` için değer listesi vermiyor; aynı şemayı kullanan diğer entegratörlerde (İzibiz, EDM, Doğan) değerler `IN`/`OUT` ve `Y`/`N`, burada da öyle varsayıldı. Test adresi (`integrationtest.teknobit.com.tr`) `*.iceteknoloji.com.tr` sertifikası sunuyor; HTTPS ile o adrese bağlanırken sertifika hatası alınır.
 
 ## Klasör yapısı
 
@@ -250,7 +254,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
-| v1.3.0 | Faturaları ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
+| v1.3.0 | e-Fatura ve e-Arşiv faturalarını ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
 | [v1.2.0](../../releases/tag/v1.2.0) | Log Markdown oldu (`Log\aktarim_YYYY-AA.md`: gün başlıkları, ✅ ℹ️ ⚠️ ❌ simgeleri); mesajlar Türkçe karakterli; bozuk ZIP için anlaşılır hata; README'ye adım adım "Basit anlatım" |
 | [v1.1.0](../../releases/tag/v1.1.0) | Çalışma klasörleri pakette hazır gelir. İşlenen ZIP'ler 30 gün sonra otomatik silinir (`IslenenSaklamaGun`); hatalı ZIP'ler için isteğe bağlı süre (`HataliSaklamaGun`); yarım kalan geçici klasörlerin temizliği |
 | [v1.0.0](../../releases/tag/v1.0.0) | İlk sürüm: ZIP → SQL aktarımı, UUID ile tekrar kontrolü, tek işlem (transaction), deneme modu, Görev Zamanlayıcı kurulumu |

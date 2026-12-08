@@ -63,7 +63,8 @@ WEB SERVİSİNDEN OTOMATİK ÇEKME (ICE / Teknobit)
      "Aktif":     true  -> servisten çekme açık
      "Adres":     https://integration.teknobit.com.tr/integration.asmx
      "Kullanici", "Sifre":  entegratörün verdiği servis kullanıcısı
-     "Yon":       OUT = giden (kestiğimiz) faturalar, IN = gelen faturalar, IN,OUT = ikisi
+     "Yon":       e-Fatura yönü: OUT = giden (kestiğimiz), IN = gelen, IN,OUT = ikisi
+     "EArsiv":    true -> e-Arşiv faturaları da çekilir (e-Arşiv hep giden faturadır)
      "Saat":      Bu saatten sonraki ilk turda çeker (varsayılan 07:00), günde bir kez
      "GeriGun":   Her gün kaç gün geriye taransın (varsayılan 10; tablodakiler UUID ile atlanır)
      "Limit":     Tek istekte en fazla fatura (varsayılan 500)

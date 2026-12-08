@@ -13,7 +13,8 @@
         "Adres": "https://integration.teknobit.com.tr/integration.asmx",
         "Kullanici": "",
         "Sifre": "",
-        "Yon": "",
+        "Yon": "OUT",
+        "EArsiv": true,
         "Saat": "07:00",
         "GeriGun": 10,
         "Limit": 500

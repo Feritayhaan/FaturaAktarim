@@ -591,34 +591,52 @@ function Disconnect-Servis($Oturum) {
     catch { Write-Log "Servis oturumu kapatılamadı (önemsiz): $($_.Exception.Message)" 'UYARI' }
 }
 
-# Bir tarih araligindaki faturalari $Liste'ye ekler. Sonuc LIMIT'e dayanirsa (eksik gelmis olabilir) araligi ikiye boler.
-function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$Yon, $Liste) {
+# Bir tarih araligindaki belgeleri $Liste'ye ekler. Sonuc LIMIT'e dayanirsa (eksik gelmis olabilir) araligi ikiye boler.
+#   $Tur = 'EFATURA' -> GetInvoice  (INVOICE_SEARCH_KEY, DIRECTION = IN/OUT)
+#   $Tur = 'EARSIV'  -> GetEArchive (EArchive_SEARCH_KEY; e-Arsiv sadece giden faturadir)
+# WSDL'deki "...Specified" alanlari ayri eleman olarak tanimli: gonderilmezse servis LIMIT/tarih/READ_INCLUDED'i
+# yok sayabilir, bu yuzden her biri degerinin hemen arkasindan true olarak gonderilir. Eleman sirasi WSDL'deki gibidir.
+# HEADER_ONLY metin tipinde: 'N' = icerik (XML) de gelsin, 'Y' = sadece baslik.
+function Get-ServisFaturalari($Oturum, [string]$Tur, [datetime]$Bas, [datetime]$Bit, [string]$Yon, $Liste) {
     $limit = [int](Get-ServisAyar 'Limit' 500)
-    $yonXml = if ($Yon) { '<DIRECTION>' + [Security.SecurityElement]::Escape($Yon) + '</DIRECTION>' } else { '' }
-    # Eleman sirasi WSDL'deki sirayla ayni olmali (LIMIT, ..., START_DATE, END_DATE, READ_INCLUDED, PROCESSED_INCLUDED, DIRECTION)
-    $govde = '<GetInvoice xmlns="http://tempuri.org/"><GetInvoiceRequest><OTURUM/><INVOICE_SEARCH_KEY>' +
-             "<LIMIT>$limit</LIMIT>" +
-             '<START_DATE>' + $Bas.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE>' +
-             '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE>' +
-             '<READ_INCLUDED>true</READ_INCLUDED><PROCESSED_INCLUDED>true</PROCESSED_INCLUDED>' + $yonXml +
-             '</INVOICE_SEARCH_KEY><HEADER_ONLY>false</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
-    $c = Send-Soap 'GetInvoice' (New-SoapZarf $govde $Oturum)
-    $sonuc = Find-Yerel $c 'GetInvoiceResult'
-    if ($null -eq $sonuc) { $sonuc = $c.DocumentElement }
-    Assert-ServisBasari $sonuc 'GetInvoice'
-    $faturalar = @($sonuc.SelectNodes(".//*[local-name()='INVOICE'][*[local-name()='UUID']]"))
+    $tarih = '<START_DATE>' + $Bas.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE><START_DATESpecified>true</START_DATESpecified>' +
+             '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE><END_DATESpecified>true</END_DATESpecified>' +
+             '<READ_INCLUDED>true</READ_INCLUDED><READ_INCLUDEDSpecified>true</READ_INCLUDEDSpecified>' +
+             '<PROCESSED_INCLUDED>true</PROCESSED_INCLUDED><PROCESSED_INCLUDEDSpecified>true</PROCESSED_INCLUDEDSpecified>'
+    $lim = "<LIMIT>$limit</LIMIT><LIMITSpecified>true</LIMITSpecified>"
+    if ($Tur -eq 'EARSIV') {
+        $islem = 'GetEArchive'; $sonucAdi = 'GetEArchiveResult'
+        $govde = '<GetEArchive xmlns="http://tempuri.org/"><GetEArchiveRequest><OTURUM/><EArchive_SEARCH_KEY>' + $lim + $tarih +
+                 '</EArchive_SEARCH_KEY><HEADER_ONLY>N</HEADER_ONLY></GetEArchiveRequest></GetEArchive>'
+    } else {
+        $islem = 'GetInvoice'; $sonucAdi = 'GetInvoiceResult'
+        $yonXml = if ($Yon) { '<DIRECTION>' + [Security.SecurityElement]::Escape($Yon) + '</DIRECTION>' } else { '' }
+        $govde = '<GetInvoice xmlns="http://tempuri.org/"><GetInvoiceRequest><OTURUM/><INVOICE_SEARCH_KEY>' + $lim + $tarih + $yonXml +
+                 '</INVOICE_SEARCH_KEY><HEADER_ONLY>N</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
+    }
+    $c = Send-Soap $islem (New-SoapZarf $govde $Oturum)
+    $sonuc = Find-Yerel $c $sonucAdi
+    if ($null -eq $sonuc) { return }                     # bos sonuc: bu aralikta belge yok
+    Assert-ServisBasari $sonuc $islem
+    $faturalar = @($sonuc.SelectNodes("*[local-name()='INVOICE' or local-name()='EArchive']"))
 
     $sureSn = [math]::Floor(($Bit - $Bas).TotalSeconds)
     if ($faturalar.Count -ge $limit -and $sureSn -gt 3600) {
         $orta = $Bas.AddSeconds([math]::Floor($sureSn / 2))
-        Get-ServisFaturalari $Oturum $Bas $orta $Yon $Liste
-        Get-ServisFaturalari $Oturum $orta.AddSeconds(1) $Bit $Yon $Liste
+        Get-ServisFaturalari $Oturum $Tur $Bas $orta $Yon $Liste
+        Get-ServisFaturalari $Oturum $Tur $orta.AddSeconds(1) $Bit $Yon $Liste
         return
     }
     if ($faturalar.Count -ge $limit) {
-        Write-Log "Servis: $($Bas.ToString('dd.MM.yyyy HH:mm')) aralığında $limit fatura sınırına ulaşıldı, eksik gelmiş olabilir (Servis.Limit'i büyütün)." 'UYARI'
+        Write-Log "Servis: $($Bas.ToString('dd.MM.yyyy HH:mm')) aralığında $limit belge sınırına ulaşıldı, eksik gelmiş olabilir (Servis.Limit'i büyütün)." 'UYARI'
     }
     foreach ($f in $faturalar) { $Liste.Add($f) }
+}
+
+function Get-CocukTxt($Node, [string]$Ad) {
+    $x = $Node.SelectSingleNode("*[local-name()='$Ad']")
+    if ($null -eq $x -or -not $x.InnerText.Trim()) { return $null }
+    return $x.InnerText.Trim()
 }
 
 # Servisten ceker, faturalari ZIP olarak dondurur (FileInfo). Fatura yoksa $null.
@@ -632,60 +650,72 @@ function Invoke-ServisCekim {
     if ($durum.SonBasarili -and $durum.SonBasarili.Date.AddDays(-1) -lt $bas) { $bas = $durum.SonBasarili.Date.AddDays(-1) }
     if ($bas -lt $bugun.AddDays(-92)) { $bas = $bugun.AddDays(-92) }
 
+    # Ne cekilecek: e-Fatura her yon icin (Yon: OUT / IN / IN,OUT; bossa yon gonderilmez), istenirse e-Arsiv
+    $isler = New-Object System.Collections.Generic.List[object]
     $yonler = @(([string](Get-ServisAyar 'Yon' '')).Split(',') | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ })
     if (-not $yonler.Count) { $yonler = @('') }
+    foreach ($y in $yonler) {
+        $k = switch ($y) { 'IN' { 'servis_efatura_gelen' } 'OUT' { 'servis_efatura_giden' } '' { 'servis_efatura' } default { 'servis_efatura_' + $y.ToLowerInvariant() } }
+        $isler.Add(@{ Tur = 'EFATURA'; Yon = $y; Klasor = $k; Ad = $(if ($y) { "e-Fatura $y" } else { 'e-Fatura' }) })
+    }
+    if ([bool](Get-ServisAyar 'EArsiv' $false)) { $isler.Add(@{ Tur = 'EARSIV'; Yon = ''; Klasor = 'servis_earsiv'; Ad = 'e-Arşiv' }) }
 
     $calisma = Join-Path $dir.Gecici ('servis_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $kok = Join-Path $calisma 'icerik'
     $zipYolu = Join-Path $calisma ('servis_{0}.zip' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-    $sayi = 0; $bos = 0
+    $sayi = 0; $bos = 0; $ozet = @()
+    $sha = [Security.Cryptography.SHA1]::Create()
     $oturum = Connect-Servis
     try {
-        foreach ($yon in $yonler) {
-            $klasor = switch ($yon) { 'IN' { 'servis_gelen' } 'OUT' { 'servis_giden' } '' { 'servis' } default { 'servis_' + $yon.ToLowerInvariant() } }
-            $hedef = Join-Path $kok $klasor
+        foreach ($is in $isler) {
+            $hedef = Join-Path $kok $is.Klasor
             New-Item -ItemType Directory -Force -Path $hedef | Out-Null
             $liste = New-Object System.Collections.Generic.List[object]
             for ($g = $bas; $g -le $bugun; $g = $g.AddDays(1)) {
-                Get-ServisFaturalari $oturum $g $g.AddDays(1).AddSeconds(-1) $yon $liste
+                Get-ServisFaturalari $oturum $is.Tur $g $g.AddDays(1).AddSeconds(-1) $is.Yon $liste
             }
             $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $buIs = 0
             foreach ($f in $liste) {
-                $uuidNode = $f.SelectSingleNode("*[local-name()='UUID']")
-                $uuid = if ($uuidNode) { $uuidNode.InnerText.Trim() } else { $null }
-                if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
-                $b64 = $f.SelectSingleNode("*[local-name()='CONTENT']")
-                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) { $bos++; continue }
-                $bayt = [Convert]::FromBase64String($b64.InnerText.Trim())
-                $idNode = $f.SelectSingleNode("*[local-name()='ID']")
-                $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
+                $b64 = Get-CocukTxt $f 'CONTENT'
+                if (-not $b64) { $bos++; continue }
+                $bayt = [Convert]::FromBase64String($b64)
+                # Ayni belge iki gunun sonucunda da gelebilir: UUID (yoksa icerik ozeti) ile bir kez yaz
+                $uuid = Get-CocukTxt $f 'UUID'
+                $anahtar = if ($uuid) { $uuid } else { [BitConverter]::ToString($sha.ComputeHash($bayt)) }
+                if (-not $gorulen.Add($anahtar)) { continue }
+                $ad = Get-CocukTxt $f 'ID'
+                if (-not $ad) { $ad = $uuid }
+                if (-not $ad) { $ad = 'belge_' + ($buIs + 1) }
                 $ad = ($ad -replace '[^\w\-]', '_')
                 # CONTENT bazen ZIP'lenmis gelir ("PK" ile baslar): ZIP olarak birakilir, Expand-ZipDeep acar
                 $uzanti = if ($bayt.Length -ge 2 -and $bayt[0] -eq 0x50 -and $bayt[1] -eq 0x4B) { '.zip' } else { '.xml' }
                 $dosya = Join-Path $hedef ($ad + $uzanti)
-                if (Test-Path -LiteralPath $dosya) { $dosya = Join-Path $hedef ($ad + '_' + $uuid + $uzanti) }
+                if (Test-Path -LiteralPath $dosya) { $dosya = Join-Path $hedef ($ad + '_' + ($anahtar -replace '[^\w\-]', '') + $uzanti) }
                 [IO.File]::WriteAllBytes($dosya, $bayt)
-                $sayi++
+                $buIs++
             }
+            $sayi += $buIs
+            $ozet += ('{0}: {1}' -f $is.Ad, $buIs)
         }
     } catch {
         if (Test-Path -LiteralPath $calisma) { Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue }
         throw
     } finally {
+        $sha.Dispose()
         Disconnect-Servis $oturum
     }
 
     $aralik = '{0} - {1}' -f $bas.ToString('dd.MM.yyyy'), $bugun.ToString('dd.MM.yyyy')
-    $yonYazi = if ($yonler[0]) { ', yön: ' + ($yonler -join '+') } else { '' }
-    if ($bos) { Write-Log "Servis: $bos faturanın içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
+    if ($bos) { Write-Log "Servis: $bos belgenin içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
     if (-not $sayi) {
         Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Log "Servis: $aralik tarandı$yonYazi, fatura yok."
+        Write-Log "Servis: $aralik tarandı ($($ozet -join ', ')), indirilecek belge yok."
         return $null
     }
     [IO.Compression.ZipFile]::CreateFromDirectory($kok, $zipYolu)
     Remove-Item -LiteralPath $kok -Recurse -Force
-    Write-Log "Servis: $aralik tarandı$yonYazi, $sayi fatura indirildi."
+    Write-Log "Servis: $aralik tarandı, $sayi belge indirildi ($($ozet -join ', '))."
     if ($Deneme) { return Get-Item -LiteralPath $zipYolu }      # Deneme: Gelen'e konmaz, sonra silinir
     $gelenYolu = Join-Path $dir.Gelen ([IO.Path]::GetFileName($zipYolu))
     Move-Item -LiteralPath $zipYolu -Destination $gelenYolu
