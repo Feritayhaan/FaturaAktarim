@@ -52,8 +52,40 @@ Portaldan ZIP indirmek yerine program faturaları **her gün kendisi** entegrat�
    ```
    `Yon` e-Fatura içindir: giden (kestiğimiz) faturalar için `OUT`, gelen (aldığımız) faturalar için `IN`, ikisi için `IN,OUT`.
    `EArsiv: true` → e-Arşiv faturaları da çekilir (e-Arşiv hep giden faturadır).
-2. **Dene** – `C:\FaturaAktarim\Servisten_Cek.bat`'a çift tıkla. Pencerede `Servis: ... fatura indirildi` ve ardından `TAMAM` satırı görmelisin.
-3. Bu kadar. Görev Zamanlayıcı zaten kuruluysa program her gün saat **07:00**'den sonraki ilk turda son 10 günü tarar; tabloda olan faturaları atlar, yenileri yazar.
+2. **Önce SQL'e yazmadan dene** – Komut isteminde `C:\FaturaAktarim`'a geç ve **bir kez** `Servisten_Cek.bat -Deneme` çalıştır. Pencerede `Servis: ... belge indirildi` satırı görmelisin.
+3. **Gerçek çekim** – `Servisten_Cek.bat`'a çift tıkla. `Servis: ...` satırından sonra `TAMAM` satırı gelmeli.
+4. Bu kadar. Görev Zamanlayıcı zaten kuruluysa program her gün saat **07:00**'den sonraki ilk turda son 10 günü tarar; tabloda olan faturaları atlar, yenileri yazar.
+
+### ⏳ Web servisi: yapılacaklar (henüz denenmedi)
+
+Servis kısmı yazıldı ama **gerçek servise karşı hiç çalıştırılmadı**. Teknobit sunucusu geliştirme ortamından gelen bağlantıyı kabul etmedi, deneme ancak bayideki bilgisayardan yapılabilir.
+
+**Eksik olan tek bilgi:** Servisin kullanıcı adı ve şifresi. Portal girişiyle aynı mı, ayrı bir "web servis kullanıcısı" mı belli değil. Öğrenme yolları:
+
+1. **Fatura kesilen bayi programının ayarları** – "e-Fatura / Entegratör / Web servis" ekranında web servis kullanıcı adı yazıyorsa ayrı bir servis kullanıcısı vardır. Şifre yıldızlı görünürse programı kuran kişiden (bayi IT'si ya da program firması) istenir.
+2. **Teknobit portalı** – "Ayarlar / Kullanıcılar / Entegrasyon / API kullanıcısı" gibi bir bölüm var mı bak.
+3. **Beklenen servis dokümanı** – Teknobit'ten beklenen entegrasyon dokümanında servis kullanıcısı yazıyor olabilir.
+4. **Portal bilgileriyle tek deneme** – Portal kullanıcı adı/şifresini `ayarlar.json`'a yazıp **bir kez** `Servisten_Cek.bat -Deneme` çalıştır. Üst üste çalıştırma: yanlış girişler hesabı kilitleyebilir.
+
+**Deneme sonucu ne anlama gelir:**
+
+| Ekranda çıkan | Anlamı | Sonraki adım |
+|---|---|---|
+| `Servis: ... tarandı` | Bilgiler doğru, servis çalışıyor | Sayıları portalla karşılaştır, sonra `-Deneme` olmadan çalıştır |
+| `Servis Login başarısız: ...` | Kullanıcı adı/şifre servis için geçerli değil | Mesajı oku; ayrı servis kullanıcısı gerekiyor |
+| `Servise bağlanılamadı: ...` | Bağlantı kurulamıyor | Teknobit servise IP izni istiyor olabilir; bayinin dış IP'si bildirilmeli |
+| `Servis hatası (GetInvoice): ...` | İstek yapısında uyuşmazlık | Mesajın tamamı geliştiriciye iletilmeli, kod düzeltilir |
+
+**Yön ayarı (`Yon`) kontrolü** – Tabloya şimdiye kadar giden faturalar mı yazıldı, SQL'de bakılabilir:
+
+```sql
+SELECT SaticiVKN, MAX(SaticiUnvan) Unvan, COUNT(DISTINCT UUID) FaturaSayisi
+FROM dbo.Faturalar GROUP BY SaticiVKN ORDER BY FaturaSayisi DESC;
+```
+
+Satıcı neredeyse hep bayinin kendisiyse `"Yon": "OUT"` doğrudur. Satıcılar farklı firmalarsa `"Yon": "IN"` yapılmalı.
+
+Deneme başarılı olana kadar yeni Release (v1.3.0) çıkarılmayacak.
 
 ### Neye, nereden bakarım?
 
