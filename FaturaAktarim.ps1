@@ -678,7 +678,7 @@ function Invoke-ServisCekim {
                 if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
                 $b64 = $f.SelectSingleNode("*[local-name()='CONTENT']")
                 if ($null -eq $b64 -or -not $b64.InnerText.Trim()) {
-                    if (-not $bos) {
+                    if (-not $eksik.Count) {
                         $alanlar = (@($f.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
                         Write-Log "Servis: içeriksiz fatura örneği, alanlar (uzunluk): $alanlar" 'UYARI'
                     }
@@ -703,6 +703,10 @@ function Invoke-ServisCekim {
                 $c = Send-Soap 'GetInvoice_XML_List' (New-SoapZarf $govde $oturum)
                 $sonuc = Find-Yerel $c 'GetInvoice_XML_ListResult'
                 $xmller = if ($sonuc) { @($sonuc.SelectNodes("*[local-name()='string']")) } else { @() }
+                if ($i -eq 0) {
+                    $yanitAlan = if ($sonuc) { (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { $_.LocalName } | Select-Object -Unique) -join ', ') } else { 'GetInvoice_XML_ListResult yok' }
+                    Write-Log "Servis: GetInvoice_XML_List ilk grup: $($grup.Count) UUID istendi, $($xmller.Count) XML döndü (yanıt alanları: $yanitAlan)"
+                }
                 $k = 0
                 foreach ($xn in $xmller) {
                     $txt = $xn.InnerText.Trim()
