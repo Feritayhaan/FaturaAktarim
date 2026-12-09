@@ -652,6 +652,7 @@ function Invoke-ServisCekim {
                 Get-ServisFaturalari $oturum $g $g.AddDays(1).AddSeconds(-1) $yon $liste
             }
             $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $eksik = New-Object System.Collections.Generic.List[string]
             foreach ($f in $liste) {
                 $uuidNode = $f.SelectSingleNode("*[local-name()='UUID']")
                 $uuid = if ($uuidNode) { $uuidNode.InnerText.Trim() } else { $null }
@@ -662,7 +663,7 @@ function Invoke-ServisCekim {
                         $alanlar = (@($f.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
                         Write-Log "Servis: içeriksiz fatura örneği, alanlar (uzunluk): $alanlar" 'UYARI'
                     }
-                    $bos++; continue
+                    $eksik.Add($uuid); continue
                 }
                 $bayt = [Convert]::FromBase64String($b64.InnerText.Trim())
                 $idNode = $f.SelectSingleNode("*[local-name()='ID']")
@@ -675,6 +676,25 @@ function Invoke-ServisCekim {
                 [IO.File]::WriteAllBytes($dosya, $bayt)
                 $sayi++
             }
+            # GetInvoice icerik (CONTENT) dondurmediyse: ICE dokumani 4.9 GetInvoice_XML_List ile UUID'lere gore XML'i cek (20'serli)
+            for ($i = 0; $i -lt $eksik.Count; $i += 20) {
+                $grup = @($eksik[$i..([math]::Min($i + 19, $eksik.Count - 1))])
+                $ettn = ($grup | ForEach-Object { '<string>' + [Security.SecurityElement]::Escape($_) + '</string>' }) -join ''
+                $govde = '<GetInvoice_XML_List xmlns="http://tempuri.org/"><getInvoice_ETTN_List><OTURUM/><ETTNs>' + $ettn + '</ETTNs></getInvoice_ETTN_List></GetInvoice_XML_List>'
+                $c = Send-Soap 'GetInvoice_XML_List' (New-SoapZarf $govde $oturum)
+                $sonuc = Find-Yerel $c 'GetInvoice_XML_ListResult'
+                $xmller = if ($sonuc) { @($sonuc.SelectNodes("*[local-name()='string']")) } else { @() }
+                $k = 0
+                foreach ($xn in $xmller) {
+                    $txt = $xn.InnerText.Trim()
+                    if (-not $txt) { continue }
+                    $ad = if ($txt -match '<cbc:UUID[^>]*>\s*([0-9A-Fa-f\-]{36})\s*<') { $Matches[1] } else { 'xml_{0}_{1}' -f $i, $k }
+                    $k++
+                    [IO.File]::WriteAllText((Join-Path $hedef ($ad + '.xml')), $txt, $UTF8)
+                    $sayi++
+                }
+                $bos += ($grup.Count - $k)
+            }
         }
     } catch {
         if (Test-Path -LiteralPath $calisma) { Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue }
@@ -685,7 +705,7 @@ function Invoke-ServisCekim {
 
     $aralik = '{0} - {1}' -f $bas.ToString('dd.MM.yyyy'), $bugun.ToString('dd.MM.yyyy')
     $yonYazi = if ($yonler[0]) { ', yön: ' + ($yonler -join '+') } else { '' }
-    if ($bos) { Write-Log "Servis: $bos faturanın içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
+    if ($bos) { Write-Log "Servis: $bos faturanın XML içeriği alınamadı, atlandı." 'UYARI' }
     if (-not $sayi -and $bos) {
         Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
         throw "Servis: $bos faturanın hiçbirinin içeriği gelmedi; gün başarılı sayılmadı (Servis.HeaderOnly ayarını ve yanıt alanlarını kontrol edin)."
