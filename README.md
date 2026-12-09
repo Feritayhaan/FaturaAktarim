@@ -138,6 +138,8 @@ flowchart LR
 | `Saat` | `07:00` | Bu saatten önce çekmez |
 | `GeriGun` | `10` | Her gün kaç gün geriye taranacağı |
 | `Limit` | `500` | Tek istekte en fazla fatura |
+| `EArsiv` | `false` | `true` → giden **e-Arşiv** faturaları da çekilir (`Get_EDocument_Archive`, içerik gelmezse `GetDocumnetData`). `Klasor` kolonu: `servis_earsiv` |
+| `EkHesaplar` | boş | Başka şirketlerin (VKN) servis hesapları: `[ { "Ad": "Vision", "Kullanici": "...", "Sifre": "..." } ]`. Yazılmayan ayarlar (`Yon`, `EArsiv`, `GeriGun`...) ana bölümden alınır; kullanıcı/şifre alınmaz. `"Aktif": false` ile geçici kapatılır |
 
 > **Doğrulama durumu:** `Login` / `GetInvoice` istekleri ICE'nin *e-Fatura Web Servis Dokümanı*'ndaki (bölüm 1.1 ve 4.1) örnek isteklerle birebir uyumludur (`DIRECTION` = `IN`/`OUT`, `LIMITSpecified` gibi `...Specified` bayrakları, `HEADER_ONLY` = `H`). Doküman `GetInvoice` **yanıtının** yapısını (`INVOICE` / `UUID` / `CONTENT`) göstermiyor; bu kısım hâlâ gerçek servise karşı denenmedi. e-Arşiv faturalarının `GetInvoice` ile gelip gelmediği de belli değil (dokümanda e-Arşiv için `Get_EDocument_Archive` ve `GetInvoice_List` + `FaturaTuru=EArsivGiden` var). Canlı adres `integration.iceteknoloji.com.tr`, test adresi `integrationtest.iceteknoloji.com.tr`.
 
@@ -252,6 +254,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
+| v1.4.0 | ZIP'siz tam aktarım için: giden e-Arşiv faturaları servisten (`Servis.EArsiv`); birden fazla şirket için ek servis hesapları (`Servis.EkHesaplar`). Bir hesap başarısız olursa diğerleri çekilir, gün başarılı sayılmaz |
 | v1.3.3 | Test için `-Adet N`: her ZIP'ten sadece N yeni fatura yazılır, ZIP `Gelen`'de kalır; `-Adet` olmadan çalıştırınca kalanlar yazılır (`Servisten_Cek.bat -Adet 1`, `Calistir.bat -Adet 1`) |
 | v1.3.2 | SQL girişi: Windows kimliği ya da SQL kullanıcısı (`SqlKullanici` / `SqlSifre`; eski `Kullanici` / `Sifre` de okunur); boş sunucu/veritabanı ve eksik SQL şifresi için anlaşılır hata, bağlantı hatasında hangi kullanıcıyla denendiği yazılır. Program her klasörden çalışır: `ayarlar.json` programın yanında yoksa sırayla `C:\FaturaAktarim`, `%ProgramData%\FaturaAktarim`, `%APPDATA%\FaturaAktarim` ve komutun çalıştırıldığı klasörde aranır (Gelen/Log klasörleri `ayarlar.json`'ın bulunduğu yere açılır). `GetInvoice` içerik döndürmezse XML `GetInvoice_XML_List` ile çekilir; hiç içerik gelmezse gün başarılı sayılmaz |
 | v1.3.1 | `GetInvoice` isteği ICE dokümanına uyduruldu: `...Specified` bayrakları eklendi (yoksa servis tarih/limit filtresini yok sayabilir), `HEADER_ONLY` = `H`; varsayılan adres `integration.iceteknoloji.com.tr` |

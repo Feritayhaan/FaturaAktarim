@@ -29,6 +29,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.Data
 $INV = [Globalization.CultureInfo]::InvariantCulture
@@ -518,10 +519,28 @@ $TNS = 'http://tempuri.org/'
 # PowerShell 5.1 / eski .NET varsayilan olarak TLS 1.2 acmayabilir
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $servisAyar = Get-Ayar 'Servis' $null
+# Birden fazla sirket (VKN) icin: Servis.EkHesaplar = [ { "Ad": "...", "Kullanici": "...", "Sifre": "..." }, ... ]
+# Ek hesapta yazilmayan ayarlar (Adres, Yon, EArsiv, GeriGun, Limit...) ana Servis bolumunden alinir; Kullanici/Sifre asla.
+$script:hesapAyar = $null; $script:hesapEtiket = ''
 function Get-ServisAyar([string]$Ad, $Varsayilan) {
-    if ($null -eq $servisAyar) { return $Varsayilan }
-    if (($servisAyar.PSObject.Properties.Name -contains $Ad) -and ("$($servisAyar.$Ad)" -ne '')) { return $servisAyar.$Ad }
+    foreach ($kaynak in @($script:hesapAyar, $servisAyar)) {
+        if ($null -eq $kaynak) { continue }
+        if (($kaynak.PSObject.Properties.Name -contains $Ad) -and ("$($kaynak.$Ad)" -ne '')) { return $kaynak.$Ad }
+    }
     return $Varsayilan
+}
+function Test-Evet($Deger) { return ("$Deger".Trim() -match '^(true|1|evet)$') }
+function Get-ServisHesaplari {
+    $anaAd = if ($servisAyar -and ($servisAyar.PSObject.Properties.Name -contains 'Ad') -and $servisAyar.Ad) { ' [' + $servisAyar.Ad + ']' } else { '' }
+    $l = @([pscustomobject]@{ Ayar = $null; Etiket = $anaAd; Ek = '' })
+    $ekler = if ($servisAyar -and ($servisAyar.PSObject.Properties.Name -contains 'EkHesaplar')) { @($servisAyar.EkHesaplar) } else { @() }
+    foreach ($h in $ekler) {
+        if ($null -eq $h) { continue }
+        if (($h.PSObject.Properties.Name -contains 'Aktif') -and -not (Test-Evet $h.Aktif)) { continue }
+        $ad = if (($h.PSObject.Properties.Name -contains 'Ad') -and $h.Ad) { [string]$h.Ad } else { [string]$h.Kullanici }
+        $l += [pscustomobject]@{ Ayar = $h; Etiket = ' [' + $ad + ']'; Ek = '_' + ($ad -replace '[^\w\-]', '_') }
+    }
+    return $l
 }
 $servisAktif = [bool](Get-ServisAyar 'Aktif' $false)
 $servisDurumYolu = Join-Path $dir.Log 'servis_durum.txt'
@@ -633,11 +652,17 @@ function Assert-ServisBasari($Sonuc, [string]$Islem) {
 }
 
 function Connect-Servis {
-    $kul = [string](Get-ServisAyar 'Kullanici' ''); $sif = [string](Get-ServisAyar 'Sifre' '')
-    if (-not $kul -or -not $sif) { throw 'ayarlar.json içinde Servis.Kullanici / Servis.Sifre boş.' }
+    if ($script:hesapAyar) {
+        # Ek hesap: kullanici/sifre ana hesaptan devralinmaz (yanlis sifreyle ana hesap kilitlenmesin)
+        $kul = [string]$script:hesapAyar.Kullanici; $sif = [string]$script:hesapAyar.Sifre
+        if (-not $kul -or -not $sif) { throw "ayarlar.json içinde Servis.EkHesaplar$($script:hesapEtiket) için Kullanici / Sifre boş." }
+    } else {
+        $kul = [string](Get-ServisAyar 'Kullanici' ''); $sif = [string](Get-ServisAyar 'Sifre' '')
+        if (-not $kul -or -not $sif) { throw 'ayarlar.json içinde Servis.Kullanici / Servis.Sifre boş.' }
+    }
     $esc = { param($v) [Security.SecurityElement]::Escape($v) }
     $govde = '<Login xmlns="http://tempuri.org/"><_Login_Request><UserName>' + (& $esc $kul) + '</UserName><Password>' + (& $esc $sif) +
-             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.3.1</Application_Version></_Login_Request></Login>'
+             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.4.0</Application_Version></_Login_Request></Login>'
     $c = Send-Soap 'Login' (New-SoapZarf $govde $null)
     $sonuc = Find-Yerel $c 'LoginResult'
     if ($null -eq $sonuc) { throw 'Servis Login yanıtı boş.' }
@@ -684,8 +709,111 @@ function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$
     foreach ($f in $faturalar) { $Liste.Add($f) }
 }
 
+# Servisten gelen bir belge icerigini $Hedef klasorune XML olarak yazar. Icerik base64 (XML ya da ZIP) ya da duz XML olabilir.
+# ZIP gelirse icindeki XML'ler dogrudan $Hedef'e acilir (Klasor kolonu alt klasor adi degil $Hedef'in adi olsun diye).
+# Dondurdugu: yazilan XML sayisi.
+function Save-ServisIcerik([string]$Metin, [string]$Hedef, [string]$Ad) {
+    $Metin = $Metin.Trim().TrimStart([char]0xFEFF)
+    if (-not $Metin) { return 0 }
+    $Ad = ($Ad -replace '[^\w\-]', '_')
+    $bayt = $null
+    if ($Metin.StartsWith('<')) { $bayt = $UTF8.GetBytes($Metin) }
+    else {
+        try { $bayt = [Convert]::FromBase64String($Metin) }
+        catch { throw "Belge $Ad içeriği ne XML ne base64." }
+    }
+    if ($bayt.Length -ge 2 -and $bayt[0] -eq 0x50 -and $bayt[1] -eq 0x4B) {
+        $ms = New-Object IO.MemoryStream(, $bayt)
+        $za = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Read)
+        $n = 0
+        try {
+            foreach ($e in $za.Entries) {
+                if (-not $e.Name.ToLowerInvariant().EndsWith('.xml')) { continue }
+                $dosya = Join-Path $Hedef ('{0}_{1}' -f $Ad, ($e.Name -replace '[^\w\-\.]', '_'))
+                $s = $e.Open(); $fs = [IO.File]::Create($dosya)
+                try { $s.CopyTo($fs) } finally { $fs.Close(); $s.Close() }
+                $n++
+            }
+        } finally { $za.Dispose(); $ms.Dispose() }
+        return $n
+    }
+    $dosya = Join-Path $Hedef ($Ad + '.xml')
+    if (Test-Path -LiteralPath $dosya) { $dosya = Join-Path $Hedef ($Ad + '_' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.xml') }
+    [IO.File]::WriteAllBytes($dosya, $bayt)
+    return 1
+}
+
+# e-Arsiv (giden) faturalari. ICE e-Fatura dokumani 4.13 Get_EDocument_Archive (Type = EArsiv, GET_XML = true), gun gun.
+# Icerik (EDocumentData) bos gelirse belge 4.10 GetDocumnetData (type = EArsiv, get_xml) ile tek tek istenir.
+# Dondurdugu: @{ Sayi = yazilan XML; Bos = icerigi alinamayan; Toplam = servisin listeledigi belge }
+function Get-ServisEArsiv($Oturum, [datetime]$Bas, [datetime]$Bugun, [string]$Hedef) {
+    New-Item -ItemType Directory -Force -Path $Hedef | Out-Null
+    $limit = [int](Get-ServisAyar 'Limit' 500)
+    $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $eksik = New-Object System.Collections.Generic.List[string]
+    $sayi = 0; $toplam = 0; $ornek = $false
+    for ($g = $Bas; $g -le $Bugun; $g = $g.AddDays(1)) {
+        $govde = '<Get_EDocument_Archive xmlns="http://tempuri.org/"><Request><OTURUM/>' +
+                 "<LIMIT>$limit</LIMIT>" +
+                 '<START_DATE>' + $g.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE>' +
+                 '<END_DATE>' + $g.AddDays(1).AddSeconds(-1).ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE>' +
+                 '<Type>EArsiv</Type><GET_XML>true</GET_XML></Request></Get_EDocument_Archive>'
+        $c = Send-Soap 'Get_EDocument_Archive' (New-SoapZarf $govde $Oturum)
+        $sonuc = Find-Yerel $c 'Get_EDocument_ArchiveResult'
+        if ($null -eq $sonuc) { throw 'e-Arşiv: yanıtta Get_EDocument_ArchiveResult yok.' }
+        $ok = $sonuc.SelectSingleNode("*[local-name()='Success' or local-name()='success']")
+        if ($ok -and $ok.InnerText.Trim() -ieq 'false') {
+            $ayrinti = (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -ine 'Success' } |
+                ForEach-Object { $_.LocalName + '=' + $_.InnerText.Trim() }) -join '; ')
+            throw "e-Arşiv: servis $($g.ToString('dd.MM.yyyy')) için başarısız döndü ($ayrinti)"
+        }
+        $belgeler = @($sonuc.SelectNodes(".//*[local-name()='EDocumentArchive']"))
+        if ($belgeler.Count -ge $limit) {
+            Write-Log "Servis e-Arşiv: $($g.ToString('dd.MM.yyyy')) günü $limit belge sınırına ulaştı, eksik gelmiş olabilir (Servis.Limit'i büyütün)." 'UYARI'
+        }
+        foreach ($d in $belgeler) {
+            $u = $d.SelectSingleNode("*[local-name()='UUID']")
+            $uuid = if ($u) { $u.InnerText.Trim() } else { '' }
+            if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
+            $toplam++
+            $idNode = $d.SelectSingleNode("*[local-name()='ID']")
+            $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
+            $veri = $d.SelectSingleNode("*[local-name()='EDocumentData']")
+            if ($null -eq $veri -or -not $veri.InnerText.Trim()) {
+                if (-not $ornek) {
+                    $alanlar = (@($d.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
+                    Write-Log "Servis e-Arşiv: içeriksiz belge örneği, alanlar (uzunluk): $alanlar" 'UYARI'
+                    $ornek = $true
+                }
+                $eksik.Add($uuid); continue
+            }
+            $n = Save-ServisIcerik $veri.InnerText $Hedef $ad
+            if ($n) { $sayi += $n } else { $eksik.Add($uuid) }
+        }
+    }
+    # Icerigi gelmeyenler: GetDocumnetData ile tek tek
+    $bos = 0; $ilkHata = $null
+    foreach ($uuid in $eksik) {
+        $govde = '<GetDocumnetData xmlns="http://tempuri.org/"><DocumentDataRequest><type>EArsiv</type><uuid>' +
+                 [Security.SecurityElement]::Escape($uuid) + '</uuid><get_xml>true</get_xml><get_html>false</get_html><get_pdf>false</get_pdf>' +
+                 '<OTURUM/></DocumentDataRequest></GetDocumnetData>'
+        $c = Send-Soap 'GetDocumnetData' (New-SoapZarf $govde $Oturum)
+        $sonuc = Find-Yerel $c 'GetDocumnetDataResult'
+        $xml = if ($sonuc) { Get-YerelTxt $sonuc 'xml_data' } else { $null }
+        $n = if ($xml) { Save-ServisIcerik $xml $Hedef $uuid } else { 0 }
+        if ($n) { $sayi += $n; continue }
+        $bos++
+        if (-not $ilkHata) {
+            $ilkHata = if ($sonuc) { (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}={1}' -f $_.LocalName, $_.InnerText.Trim() }) -join '; ') } else { 'GetDocumnetDataResult yok' }
+            if ($ilkHata.Length -gt 300) { $ilkHata = $ilkHata.Substring(0, 300) + '...' }
+        }
+    }
+    if ($eksik.Count) { Write-Log "Servis e-Arşiv: $($eksik.Count) belgenin içeriği listede yoktu, GetDocumnetData ile istendi; alınamayan: $bos$(if ($ilkHata) { " (ilk yanıt: $ilkHata)" })" }
+    return @{ Sayi = $sayi; Bos = $bos; Toplam = $toplam }
+}
+
 # Servisten ceker, faturalari ZIP olarak dondurur (FileInfo). Fatura yoksa $null.
-function Invoke-ServisCekim {
+function Invoke-ServisCekim([string]$Ek = '') {
     $bugun = (Get-Date).Date
     $geriGun = [int](Get-ServisAyar 'GeriGun' 10)
     if ($geriGun -lt 0) { $geriGun = 0 }
@@ -700,8 +828,8 @@ function Invoke-ServisCekim {
 
     $calisma = Join-Path $dir.Gecici ('servis_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $kok = Join-Path $calisma 'icerik'
-    $zipYolu = Join-Path $calisma ('servis_{0}.zip' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-    $sayi = 0; $bos = 0
+    $zipYolu = Join-Path $calisma ('servis_{0}{1}.zip' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Ek)
+    $sayi = 0; $bos = 0; $earsivYazi = ''
     $oturum = Connect-Servis
     try {
         foreach ($yon in $yonler) {
@@ -761,6 +889,20 @@ function Invoke-ServisCekim {
                 $bos += ($grup.Count - $k)
             }
         }
+        # e-Arsiv (Servis.EArsiv = true): giden e-Arsiv faturalari ayri metotla, servis_earsiv klasorune
+        if (Test-Evet (Get-ServisAyar 'EArsiv' $false)) {
+            try {
+                $ea = Get-ServisEArsiv $oturum $bas $bugun (Join-Path $kok 'servis_earsiv')
+                $sayi += $ea.Sayi; $bos += $ea.Bos
+                $earsivYazi = " (e-Arşiv: $($ea.Sayi))"
+                if (-not $ea.Toplam) { Write-Log "Servis$($script:hesapEtiket) e-Arşiv: taranan aralıkta hiç e-Arşiv belgesi dönmedi. Bu dönemde e-Arşiv kesildiyse yöntem bu hesapta çalışmıyor olabilir." 'UYARI' }
+            } catch {
+                # e-Arsiv hatasi e-Fatura cekimini bozmasin; son GeriGun gun her gun yeniden tarandigi icin sonra yakalanir
+                $script:hataVar = $true
+                $earsivYazi = ' (e-Arşiv: HATA)'
+                Write-Log "HATA Servis$($script:hesapEtiket) e-Arşiv: $($_.Exception.Message)" 'HATA'
+            }
+        }
     } catch {
         if (Test-Path -LiteralPath $calisma) { Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue }
         throw
@@ -777,12 +919,12 @@ function Invoke-ServisCekim {
     }
     if (-not $sayi) {
         Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Log "Servis: $aralik tarandı$yonYazi, fatura yok."
+        Write-Log "Servis$($script:hesapEtiket): $aralik tarandı$yonYazi, fatura yok$earsivYazi."
         return $null
     }
     [IO.Compression.ZipFile]::CreateFromDirectory($kok, $zipYolu)
     Remove-Item -LiteralPath $kok -Recurse -Force
-    Write-Log "Servis: $aralik tarandı$yonYazi, $sayi fatura indirildi."
+    Write-Log "Servis$($script:hesapEtiket): $aralik tarandı$yonYazi, $sayi fatura indirildi$earsivYazi."
     if ($Deneme) { return Get-Item -LiteralPath $zipYolu }      # Deneme: Gelen'e konmaz, sonra silinir
     $gelenYolu = Join-Path $dir.Gelen ([IO.Path]::GetFileName($zipYolu))
     Move-Item -LiteralPath $zipYolu -Destination $gelenYolu
@@ -835,21 +977,28 @@ try {
     if ($zipler.Count -gt $hazir.Count) { Write-Host "$($zipler.Count - $hazir.Count) ZIP henüz kopyalanıyor, sonraki turda alınacak." }
 
     # Web servisi: gunde bir kez (ya da -ServisSimdi ile hemen). Cekilen ZIP bu turda islenir.
-    $servisZip = $null; $servisDenendi = $false
+    $servisZiplar = @(); $servisDenendi = $false
     if ($ServisSimdi -and -not $servisAktif) { Write-Host 'Servis kapalı: ayarlar.json içinde "Servis" -> "Aktif": true yapın.' }
     if (Test-ServisZamani) {
         $servisDenendi = $true
         $sd = Read-ServisDurum
         if (-not $Deneme) { $sd.SonDeneme = Get-Date; Save-ServisDurum $sd }
-        try {
-            $servisZip = Invoke-ServisCekim
-            if (-not $Deneme) { $sd.SonBasarili = Get-Date; Save-ServisDurum $sd }
-        } catch {
-            $hataVar = $true
-            Write-Log "HATA Servis: $($_.Exception.Message)" 'HATA'
+        $hepsiTamam = $true
+        foreach ($h in @(Get-ServisHesaplari)) {
+            $script:hesapAyar = $h.Ayar; $script:hesapEtiket = $h.Etiket
+            try {
+                $z = Invoke-ServisCekim $h.Ek
+                if ($z) { $servisZiplar += $z }
+            } catch {
+                $hataVar = $true; $hepsiTamam = $false
+                Write-Log "HATA Servis$($h.Etiket): $($_.Exception.Message)" 'HATA'
+            }
         }
+        $script:hesapAyar = $null; $script:hesapEtiket = ''
+        # Tum hesaplar cekildiyse gun basarili; biri bile basarisizsa 1 saat sonra hepsi yeniden denenir (tabloda olanlar UUID ile atlanir)
+        if (-not $Deneme -and $hepsiTamam) { $sd.SonBasarili = Get-Date; Save-ServisDurum $sd }
     }
-    if ($servisZip) { $hazir += $servisZip }
+    if ($servisZiplar.Count) { $hazir += $servisZiplar }
     if (-not $hazir.Count) {
         if (-not $servisDenendi) { Write-Host 'İşlenecek ZIP yok.' }
         if ($hataVar) { exit 1 }
