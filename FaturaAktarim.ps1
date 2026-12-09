@@ -686,6 +686,10 @@ function Invoke-ServisCekim {
     $aralik = '{0} - {1}' -f $bas.ToString('dd.MM.yyyy'), $bugun.ToString('dd.MM.yyyy')
     $yonYazi = if ($yonler[0]) { ', yön: ' + ($yonler -join '+') } else { '' }
     if ($bos) { Write-Log "Servis: $bos faturanın içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
+    if (-not $sayi -and $bos) {
+        Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
+        throw "Servis: $bos faturanın hiçbirinin içeriği gelmedi; gün başarılı sayılmadı (Servis.HeaderOnly ayarını ve yanıt alanlarını kontrol edin)."
+    }
     if (-not $sayi) {
         Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
         Write-Log "Servis: $aralik tarandı$yonYazi, fatura yok."
