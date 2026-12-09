@@ -4,8 +4,8 @@
     "Veritabani": "VERITABANI_ADI",
     "Tablo": "dbo.Faturalar",
     "WindowsKimlik": true,
-    "Kullanici": "",
-    "Sifre": "",
+    "SqlKullanici": "",
+    "SqlSifre": "",
     "IslenenSaklamaGun": 30,
     "HataliSaklamaGun": 0,
     "Servis": {

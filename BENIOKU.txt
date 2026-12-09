@@ -33,8 +33,10 @@ KURULUM (SQL Server'a erişen bilgisayarda)
      "Sunucu":        SQL Server adresi
      "Veritabani":    Veritabanı adı
      "Tablo":         Tablo adı (örn. dbo.Faturalar)
-     "WindowsKimlik": true  -> Windows oturumunuzla bağlanır (önerilen)
-                      false -> "Kullanici" ve "Sifre" ile SQL kullanıcısıyla bağlanır
+     "WindowsKimlik": true  -> programı çalıştıran Windows kullanıcısıyla bağlanır (önerilen)
+                      false -> "SqlKullanici" ve "SqlSifre" ile SQL kullanıcısıyla bağlanır
+                      (eski ayar adları "Kullanici" / "Sifre" de çalışır; Servis bölümündeki
+                       kullanıcı adı/şifre ile karıştırmayın, o entegratör servisi içindir)
      "IslenenSaklamaGun": İşlenen ZIP'ler kaç gün sonra silinsin (varsayılan 30, 0 = hiç silme)
      "HataliSaklamaGun":  Hatalı ZIP'ler kaç gün sonra silinsin (varsayılan 0 = hiç silme)
      "AnaKlasor":     Boş bırakırsanız Gelen/Islenen/... bu klasörün içindekiler kullanılır.

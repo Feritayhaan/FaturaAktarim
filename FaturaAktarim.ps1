@@ -19,7 +19,7 @@
     powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -ServisSimdi   (servisten saati beklemeden hemen cek)
 #>
 param(
-    [string]$AyarDosyasi = (Join-Path $PSScriptRoot 'ayarlar.json'),
+    [string]$AyarDosyasi = '',
     [switch]$Deneme,
     [switch]$ServisSimdi
 )
@@ -47,11 +47,30 @@ $KOLONLAR = @(
 ) | ForEach-Object { $p = $_.Split(':'); [pscustomobject]@{ Ad = $p[0]; Tur = $p[1] } }
 
 # ---------------------------------------------------------------- ayarlar ve klasorler
+# Program herhangi bir klasorden calistirilabilir. ayarlar.json su sirayla aranir (-AyarDosyasi verilmediyse):
+#   1) programin yanindaki  2) C:\FaturaAktarim  3) %ProgramData%\FaturaAktarim  4) %APPDATA%\FaturaAktarim  5) komutun calistirildigi klasor
+if (-not $AyarDosyasi) {
+    $adaylar = @(
+        (Join-Path $PSScriptRoot 'ayarlar.json'),
+        'C:\FaturaAktarim\ayarlar.json',
+        (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'FaturaAktarim\ayarlar.json'),
+        (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'FaturaAktarim\ayarlar.json'),
+        (Join-Path (Get-Location).Path 'ayarlar.json')
+    )
+    $AyarDosyasi = @($adaylar | Where-Object { Test-Path -LiteralPath $_ })[0]
+    if (-not $AyarDosyasi) {
+        $nl = [Environment]::NewLine
+        throw ("Ayar dosyası (ayarlar.json) bulunamadı. Şu yerlere bakıldı:" + $nl + "  " + ($adaylar -join ($nl + "  ")) + $nl +
+               "ayarlar.ornek.json dosyasını bu yerlerden birine ayarlar.json adıyla kopyalayıp doldurun.")
+    }
+}
 if (-not (Test-Path -LiteralPath $AyarDosyasi)) {
     throw "Ayar dosyası bulunamadı: $AyarDosyasi - ayarlar.ornek.json dosyasını ayarlar.json adıyla kopyalayıp sunucu/veritabanı bilgilerini doldurun."
 }
+$AyarDosyasi = (Resolve-Path -LiteralPath $AyarDosyasi).Path
 $ayar = Get-Content -LiteralPath $AyarDosyasi -Raw -Encoding UTF8 | ConvertFrom-Json
-$ana = if ($ayar.AnaKlasor) { $ayar.AnaKlasor } else { $PSScriptRoot }
+# Calisma klasorleri (Gelen, Log...): AnaKlasor ayarliysa orasi, degilse ayarlar.json'in bulundugu klasor
+$ana = if ($ayar.AnaKlasor) { $ayar.AnaKlasor } else { Split-Path -Parent $AyarDosyasi }
 $dir = @{}
 foreach ($k in 'Gelen', 'Islenen', 'Hatali', 'Log', 'Gecici') {
     $dir[$k] = Join-Path $ana $k
@@ -307,16 +326,47 @@ function Read-Invoice([string]$Yol, [string]$Klasor) {
 }
 
 # ---------------------------------------------------------------- SQL yardimcilari
+# SQL girisi iki turlu:
+#   Windows kimligi : "WindowsKimlik": true  -> programi calistiran Windows kullanicisiyla baglanir
+#   SQL kullanicisi : "WindowsKimlik": false + "SqlKullanici" / "SqlSifre"
+#                     (eski ayar adlari "Kullanici" / "Sifre" de okunur)
+# "WindowsKimlik" hic yazilmamissa: SqlKullanici doluysa SQL kullanicisi, bossa Windows kimligi kullanilir.
+function Get-SqlGiris {
+    $kul = [string](Get-Ayar 'SqlKullanici' (Get-Ayar 'Kullanici' ''))
+    $sif = [string](Get-Ayar 'SqlSifre' (Get-Ayar 'Sifre' ''))
+    $wk = -not $kul
+    if ($ayar.PSObject.Properties.Name -contains 'WindowsKimlik') {
+        $v = $ayar.WindowsKimlik
+        # "false" tirnak icinde yazilirsa da dogru okunsun ([bool]'false' PowerShell'de true verir)
+        $wk = if ($v -is [string]) { $v.Trim() -match '^(true|1|evet)$' } else { [bool]$v }
+    }
+    return @{ Windows = $wk; Kullanici = $kul; Sifre = $sif }
+}
 function New-SqlConnection {
+    $sunucu = ([string]$ayar.Sunucu).Trim(); $vt = ([string]$ayar.Veritabani).Trim()
+    if (-not $sunucu -or $sunucu -eq 'SUNUCU_ADI_VEYA_IP') { throw 'ayarlar.json içinde "Sunucu" doldurulmamış (SQL Server adı veya IP; adlandırılmış örnek için SUNUCU\ORNEK, farklı port için SUNUCU,1433).' }
+    if (-not $vt -or $vt -eq 'VERITABANI_ADI') { throw 'ayarlar.json içinde "Veritabani" doldurulmamış.' }
+    $g = Get-SqlGiris
     $csb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-    $csb['Data Source'] = $ayar.Sunucu
-    $csb['Initial Catalog'] = $ayar.Veritabani
-    if ($ayar.WindowsKimlik) { $csb['Integrated Security'] = $true }
-    else { $csb['User ID'] = $ayar.Kullanici; $csb['Password'] = $ayar.Sifre }
+    $csb['Data Source'] = $sunucu
+    $csb['Initial Catalog'] = $vt
+    if ($g.Windows) {
+        $csb['Integrated Security'] = $true
+        $kim = 'Windows kimliği (' + [Security.Principal.WindowsIdentity]::GetCurrent().Name + ')'
+    } else {
+        if (-not $g.Kullanici -or -not $g.Sifre) { throw '"WindowsKimlik": false ama ayarlar.json içinde "SqlKullanici" / "SqlSifre" boş.' }
+        $csb['Integrated Security'] = $false
+        $csb['User ID'] = $g.Kullanici; $csb['Password'] = $g.Sifre
+        $kim = 'SQL kullanıcısı (' + $g.Kullanici + ')'
+    }
     $csb['Application Name'] = 'FaturaAktarim'
     $csb['Connect Timeout'] = 30
     $c = New-Object System.Data.SqlClient.SqlConnection($csb.ConnectionString)
-    $c.Open()
+    try { $c.Open() }
+    catch {
+        $ic = $_.Exception; while ($ic.InnerException) { $ic = $ic.InnerException }
+        throw "$sunucu sunucusundaki $vt veritabanına $kim ile bağlanılamadı: $($ic.Message)"
+    }
     return $c
 }
 
@@ -603,7 +653,7 @@ function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$
              '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE><END_DATESpecified>true</END_DATESpecified>' +
              '<READ_INCLUDED>true</READ_INCLUDED><READ_INCLUDEDSpecified>true</READ_INCLUDEDSpecified>' +
              '<PROCESSED_INCLUDED>true</PROCESSED_INCLUDED><PROCESSED_INCLUDEDSpecified>true</PROCESSED_INCLUDEDSpecified>' + $yonXml +
-             '</INVOICE_SEARCH_KEY><HEADER_ONLY>H</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
+             '</INVOICE_SEARCH_KEY><HEADER_ONLY>' + [Security.SecurityElement]::Escape([string](Get-ServisAyar 'HeaderOnly' 'H')) + '</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
     $c = Send-Soap 'GetInvoice' (New-SoapZarf $govde $Oturum)
     $sonuc = Find-Yerel $c 'GetInvoiceResult'
     if ($null -eq $sonuc) { $sonuc = $c.DocumentElement }
@@ -652,12 +702,19 @@ function Invoke-ServisCekim {
                 Get-ServisFaturalari $oturum $g $g.AddDays(1).AddSeconds(-1) $yon $liste
             }
             $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $eksik = New-Object System.Collections.Generic.List[string]
             foreach ($f in $liste) {
                 $uuidNode = $f.SelectSingleNode("*[local-name()='UUID']")
                 $uuid = if ($uuidNode) { $uuidNode.InnerText.Trim() } else { $null }
                 if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
                 $b64 = $f.SelectSingleNode("*[local-name()='CONTENT']")
-                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) { $bos++; continue }
+                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) {
+                    if (-not $eksik.Count) {
+                        $alanlar = (@($f.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
+                        Write-Log "Servis: içeriksiz fatura örneği, alanlar (uzunluk): $alanlar" 'UYARI'
+                    }
+                    $eksik.Add($uuid); continue
+                }
                 $bayt = [Convert]::FromBase64String($b64.InnerText.Trim())
                 $idNode = $f.SelectSingleNode("*[local-name()='ID']")
                 $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
@@ -669,6 +726,29 @@ function Invoke-ServisCekim {
                 [IO.File]::WriteAllBytes($dosya, $bayt)
                 $sayi++
             }
+            # GetInvoice icerik (CONTENT) dondurmediyse: ICE dokumani 4.9 GetInvoice_XML_List ile UUID'lere gore XML'i cek (20'serli)
+            for ($i = 0; $i -lt $eksik.Count; $i += 20) {
+                $grup = @($eksik[$i..([math]::Min($i + 19, $eksik.Count - 1))])
+                $ettn = ($grup | ForEach-Object { '<string>' + [Security.SecurityElement]::Escape($_) + '</string>' }) -join ''
+                $govde = '<GetInvoice_XML_List xmlns="http://tempuri.org/"><getInvoice_ETTN_List><OTURUM/><ETTNs>' + $ettn + '</ETTNs></getInvoice_ETTN_List></GetInvoice_XML_List>'
+                $c = Send-Soap 'GetInvoice_XML_List' (New-SoapZarf $govde $oturum)
+                $sonuc = Find-Yerel $c 'GetInvoice_XML_ListResult'
+                $xmller = if ($sonuc) { @($sonuc.SelectNodes("*[local-name()='string']")) } else { @() }
+                if ($i -eq 0) {
+                    $yanitAlan = if ($sonuc) { (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { $_.LocalName } | Select-Object -Unique) -join ', ') } else { 'GetInvoice_XML_ListResult yok' }
+                    Write-Log "Servis: GetInvoice_XML_List ilk grup: $($grup.Count) UUID istendi, $($xmller.Count) XML döndü (yanıt alanları: $yanitAlan)"
+                }
+                $k = 0
+                foreach ($xn in $xmller) {
+                    $txt = $xn.InnerText.Trim()
+                    if (-not $txt) { continue }
+                    $ad = if ($txt -match '<cbc:UUID[^>]*>\s*([0-9A-Fa-f\-]{36})\s*<') { $Matches[1] } else { 'xml_{0}_{1}' -f $i, $k }
+                    $k++
+                    [IO.File]::WriteAllText((Join-Path $hedef ($ad + '.xml')), $txt, $UTF8)
+                    $sayi++
+                }
+                $bos += ($grup.Count - $k)
+            }
         }
     } catch {
         if (Test-Path -LiteralPath $calisma) { Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue }
@@ -679,7 +759,11 @@ function Invoke-ServisCekim {
 
     $aralik = '{0} - {1}' -f $bas.ToString('dd.MM.yyyy'), $bugun.ToString('dd.MM.yyyy')
     $yonYazi = if ($yonler[0]) { ', yön: ' + ($yonler -join '+') } else { '' }
-    if ($bos) { Write-Log "Servis: $bos faturanın içeriği (CONTENT) boş geldi, atlandı." 'UYARI' }
+    if ($bos) { Write-Log "Servis: $bos faturanın XML içeriği alınamadı, atlandı." 'UYARI' }
+    if (-not $sayi -and $bos) {
+        Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
+        throw "Servis: $bos faturanın hiçbirinin içeriği gelmedi; gün başarılı sayılmadı (Servis.HeaderOnly ayarını ve yanıt alanlarını kontrol edin)."
+    }
     if (-not $sayi) {
         Remove-Item -LiteralPath $calisma -Recurse -Force -ErrorAction SilentlyContinue
         Write-Log "Servis: $aralik tarandı$yonYazi, fatura yok."
