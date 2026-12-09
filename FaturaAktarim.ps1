@@ -19,7 +19,7 @@
     powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -ServisSimdi   (servisten saati beklemeden hemen cek)
 #>
 param(
-    [string]$AyarDosyasi = (Join-Path $PSScriptRoot 'ayarlar.json'),
+    [string]$AyarDosyasi = '',
     [switch]$Deneme,
     [switch]$ServisSimdi
 )
@@ -47,11 +47,30 @@ $KOLONLAR = @(
 ) | ForEach-Object { $p = $_.Split(':'); [pscustomobject]@{ Ad = $p[0]; Tur = $p[1] } }
 
 # ---------------------------------------------------------------- ayarlar ve klasorler
+# Program herhangi bir klasorden calistirilabilir. ayarlar.json su sirayla aranir (-AyarDosyasi verilmediyse):
+#   1) programin yanindaki  2) C:\FaturaAktarim  3) %ProgramData%\FaturaAktarim  4) %APPDATA%\FaturaAktarim  5) komutun calistirildigi klasor
+if (-not $AyarDosyasi) {
+    $adaylar = @(
+        (Join-Path $PSScriptRoot 'ayarlar.json'),
+        'C:\FaturaAktarim\ayarlar.json',
+        (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'FaturaAktarim\ayarlar.json'),
+        (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'FaturaAktarim\ayarlar.json'),
+        (Join-Path (Get-Location).Path 'ayarlar.json')
+    )
+    $AyarDosyasi = @($adaylar | Where-Object { Test-Path -LiteralPath $_ })[0]
+    if (-not $AyarDosyasi) {
+        $nl = [Environment]::NewLine
+        throw ("Ayar dosyası (ayarlar.json) bulunamadı. Şu yerlere bakıldı:" + $nl + "  " + ($adaylar -join ($nl + "  ")) + $nl +
+               "ayarlar.ornek.json dosyasını bu yerlerden birine ayarlar.json adıyla kopyalayıp doldurun.")
+    }
+}
 if (-not (Test-Path -LiteralPath $AyarDosyasi)) {
     throw "Ayar dosyası bulunamadı: $AyarDosyasi - ayarlar.ornek.json dosyasını ayarlar.json adıyla kopyalayıp sunucu/veritabanı bilgilerini doldurun."
 }
+$AyarDosyasi = (Resolve-Path -LiteralPath $AyarDosyasi).Path
 $ayar = Get-Content -LiteralPath $AyarDosyasi -Raw -Encoding UTF8 | ConvertFrom-Json
-$ana = if ($ayar.AnaKlasor) { $ayar.AnaKlasor } else { $PSScriptRoot }
+# Calisma klasorleri (Gelen, Log...): AnaKlasor ayarliysa orasi, degilse ayarlar.json'in bulundugu klasor
+$ana = if ($ayar.AnaKlasor) { $ayar.AnaKlasor } else { Split-Path -Parent $AyarDosyasi }
 $dir = @{}
 foreach ($k in 'Gelen', 'Islenen', 'Hatali', 'Log', 'Gecici') {
     $dir[$k] = Join-Path $ana $k
