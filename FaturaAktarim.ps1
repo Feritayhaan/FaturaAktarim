@@ -603,7 +603,7 @@ function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$
              '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE><END_DATESpecified>true</END_DATESpecified>' +
              '<READ_INCLUDED>true</READ_INCLUDED><READ_INCLUDEDSpecified>true</READ_INCLUDEDSpecified>' +
              '<PROCESSED_INCLUDED>true</PROCESSED_INCLUDED><PROCESSED_INCLUDEDSpecified>true</PROCESSED_INCLUDEDSpecified>' + $yonXml +
-             '</INVOICE_SEARCH_KEY><HEADER_ONLY>H</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
+             '</INVOICE_SEARCH_KEY><HEADER_ONLY>' + [Security.SecurityElement]::Escape([string](Get-ServisAyar 'HeaderOnly' 'H')) + '</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
     $c = Send-Soap 'GetInvoice' (New-SoapZarf $govde $Oturum)
     $sonuc = Find-Yerel $c 'GetInvoiceResult'
     if ($null -eq $sonuc) { $sonuc = $c.DocumentElement }
@@ -657,7 +657,13 @@ function Invoke-ServisCekim {
                 $uuid = if ($uuidNode) { $uuidNode.InnerText.Trim() } else { $null }
                 if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
                 $b64 = $f.SelectSingleNode("*[local-name()='CONTENT']")
-                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) { $bos++; continue }
+                if ($null -eq $b64 -or -not $b64.InnerText.Trim()) {
+                    if (-not $bos) {
+                        $alanlar = (@($f.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
+                        Write-Log "Servis: içeriksiz fatura örneği, alanlar (uzunluk): $alanlar" 'UYARI'
+                    }
+                    $bos++; continue
+                }
                 $bayt = [Convert]::FromBase64String($b64.InnerText.Trim())
                 $idNode = $f.SelectSingleNode("*[local-name()='ID']")
                 $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
