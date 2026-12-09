@@ -222,7 +222,8 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
    | `Sunucu` | SQL Server adresi |
    | `Veritabani` | Veritabanı adı |
    | `Tablo` | Tablo adı (örn. `dbo.Faturalar`) |
-   | `WindowsKimlik` | `true` → Windows oturumuyla bağlanır (önerilen). `false` → `Kullanici` / `Sifre` ile |
+   | `WindowsKimlik` | `true` → programı çalıştıran Windows kullanıcısıyla bağlanır (önerilen). `false` → `SqlKullanici` / `SqlSifre` ile SQL kullanıcısı olarak bağlanır |
+   | `SqlKullanici` / `SqlSifre` | Sadece `WindowsKimlik: false` ise. Eski ayar adları `Kullanici` / `Sifre` de çalışır. **Servis kullanıcısıyla karıştırmayın**; o `Servis` bölümünün içindedir |
    | `AnaKlasor` | Boşsa programın yanındaki `Gelen`/`Islenen`/... klasörleri kullanılır |
    | `IslenenSaklamaGun` | İşlenen ZIP'lerin kaç gün saklanacağı (varsayılan `30`, `0` = silme) |
    | `HataliSaklamaGun` | Hatalı ZIP'lerin kaç gün saklanacağı (varsayılan `0` = silme) |
@@ -250,7 +251,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
-| v1.3.2 | Program her klasörden çalışır: `ayarlar.json` programın yanında yoksa sırayla `C:\FaturaAktarim`, `%ProgramData%\FaturaAktarim`, `%APPDATA%\FaturaAktarim` ve komutun çalıştırıldığı klasörde aranır (Gelen/Log klasörleri `ayarlar.json`'ın bulunduğu yere açılır). `GetInvoice` içerik döndürmezse XML `GetInvoice_XML_List` ile çekilir; hiç içerik gelmezse gün başarılı sayılmaz |
+| v1.3.2 | SQL girişi: Windows kimliği ya da SQL kullanıcısı (`SqlKullanici` / `SqlSifre`; eski `Kullanici` / `Sifre` de okunur); boş sunucu/veritabanı ve eksik SQL şifresi için anlaşılır hata, bağlantı hatasında hangi kullanıcıyla denendiği yazılır. Program her klasörden çalışır: `ayarlar.json` programın yanında yoksa sırayla `C:\FaturaAktarim`, `%ProgramData%\FaturaAktarim`, `%APPDATA%\FaturaAktarim` ve komutun çalıştırıldığı klasörde aranır (Gelen/Log klasörleri `ayarlar.json`'ın bulunduğu yere açılır). `GetInvoice` içerik döndürmezse XML `GetInvoice_XML_List` ile çekilir; hiç içerik gelmezse gün başarılı sayılmaz |
 | v1.3.1 | `GetInvoice` isteği ICE dokümanına uyduruldu: `...Specified` bayrakları eklendi (yoksa servis tarih/limit filtresini yok sayabilir), `HEADER_ONLY` = `H`; varsayılan adres `integration.iceteknoloji.com.tr` |
 | v1.3.0 | Faturaları ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
 | [v1.2.0](../../releases/tag/v1.2.0) | Log Markdown oldu (`Log\aktarim_YYYY-AA.md`: gün başlıkları, ✅ ℹ️ ⚠️ ❌ simgeleri); mesajlar Türkçe karakterli; bozuk ZIP için anlaşılır hata; README'ye adım adım "Basit anlatım" |

@@ -326,16 +326,47 @@ function Read-Invoice([string]$Yol, [string]$Klasor) {
 }
 
 # ---------------------------------------------------------------- SQL yardimcilari
+# SQL girisi iki turlu:
+#   Windows kimligi : "WindowsKimlik": true  -> programi calistiran Windows kullanicisiyla baglanir
+#   SQL kullanicisi : "WindowsKimlik": false + "SqlKullanici" / "SqlSifre"
+#                     (eski ayar adlari "Kullanici" / "Sifre" de okunur)
+# "WindowsKimlik" hic yazilmamissa: SqlKullanici doluysa SQL kullanicisi, bossa Windows kimligi kullanilir.
+function Get-SqlGiris {
+    $kul = [string](Get-Ayar 'SqlKullanici' (Get-Ayar 'Kullanici' ''))
+    $sif = [string](Get-Ayar 'SqlSifre' (Get-Ayar 'Sifre' ''))
+    $wk = -not $kul
+    if ($ayar.PSObject.Properties.Name -contains 'WindowsKimlik') {
+        $v = $ayar.WindowsKimlik
+        # "false" tirnak icinde yazilirsa da dogru okunsun ([bool]'false' PowerShell'de true verir)
+        $wk = if ($v -is [string]) { $v.Trim() -match '^(true|1|evet)$' } else { [bool]$v }
+    }
+    return @{ Windows = $wk; Kullanici = $kul; Sifre = $sif }
+}
 function New-SqlConnection {
+    $sunucu = ([string]$ayar.Sunucu).Trim(); $vt = ([string]$ayar.Veritabani).Trim()
+    if (-not $sunucu -or $sunucu -eq 'SUNUCU_ADI_VEYA_IP') { throw 'ayarlar.json içinde "Sunucu" doldurulmamış (SQL Server adı veya IP; adlandırılmış örnek için SUNUCU\ORNEK, farklı port için SUNUCU,1433).' }
+    if (-not $vt -or $vt -eq 'VERITABANI_ADI') { throw 'ayarlar.json içinde "Veritabani" doldurulmamış.' }
+    $g = Get-SqlGiris
     $csb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-    $csb['Data Source'] = $ayar.Sunucu
-    $csb['Initial Catalog'] = $ayar.Veritabani
-    if ($ayar.WindowsKimlik) { $csb['Integrated Security'] = $true }
-    else { $csb['User ID'] = $ayar.Kullanici; $csb['Password'] = $ayar.Sifre }
+    $csb['Data Source'] = $sunucu
+    $csb['Initial Catalog'] = $vt
+    if ($g.Windows) {
+        $csb['Integrated Security'] = $true
+        $kim = 'Windows kimliği (' + [Security.Principal.WindowsIdentity]::GetCurrent().Name + ')'
+    } else {
+        if (-not $g.Kullanici -or -not $g.Sifre) { throw '"WindowsKimlik": false ama ayarlar.json içinde "SqlKullanici" / "SqlSifre" boş.' }
+        $csb['Integrated Security'] = $false
+        $csb['User ID'] = $g.Kullanici; $csb['Password'] = $g.Sifre
+        $kim = 'SQL kullanıcısı (' + $g.Kullanici + ')'
+    }
     $csb['Application Name'] = 'FaturaAktarim'
     $csb['Connect Timeout'] = 30
     $c = New-Object System.Data.SqlClient.SqlConnection($csb.ConnectionString)
-    $c.Open()
+    try { $c.Open() }
+    catch {
+        $ic = $_.Exception; while ($ic.InnerException) { $ic = $ic.InnerException }
+        throw "$sunucu sunucusundaki $vt veritabanına $kim ile bağlanılamadı: $($ic.Message)"
+    }
     return $c
 }
 
