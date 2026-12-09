@@ -17,11 +17,15 @@
     powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1                (normal calisma)
     powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -Deneme        (sadece oku/say, SQL'e yazma, ZIP'i tasima)
     powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -ServisSimdi   (servisten saati beklemeden hemen cek)
+    powershell -ExecutionPolicy Bypass -File FaturaAktarim.ps1 -Adet 1        (test: her ZIP'ten sadece 1 yeni fatura yaz,
+                                                                               ZIP Gelen'de kalir; kalanlar sonraki normal
+                                                                               calismada yazilir)
 #>
 param(
     [string]$AyarDosyasi = '',
     [switch]$Deneme,
-    [switch]$ServisSimdi
+    [switch]$ServisSimdi,
+    [int]$Adet = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -448,7 +452,7 @@ function Invoke-Zip($Zip, $Conn, $Schema) {
 
         $mevcut = Get-ExistingUuids $Conn
         $yeniSatir = New-Object System.Collections.Generic.List[object]
-        $faturaYeni = 0; $faturaVar = 0; $faturaDegil = 0
+        $faturaYeni = 0; $faturaVar = 0; $faturaDegil = 0; $faturaKalan = 0
         foreach ($x in $xmls) {
             $klasor = if ($x.DirectoryName.TrimEnd('\') -eq $calisma.TrimEnd('\')) { [IO.Path]::GetFileNameWithoutExtension($Zip.Name) } else { $x.Directory.Name }
             try { $satirlar = Read-Invoice $x.FullName $klasor }
@@ -458,11 +462,13 @@ function Invoke-Zip($Zip, $Conn, $Schema) {
             $uuid = $satirlar[0].UUID
             if (-not $uuid) { throw "UUID'si olmayan fatura: $($x.Name)" }
             if ($mevcut.Contains($uuid)) { $faturaVar++; continue }
+            if ($Adet -gt 0 -and $faturaYeni -ge $Adet) { $faturaKalan++; continue }     # test: -Adet kadar yaz, kalani sonraki calismaya
             [void]$mevcut.Add($uuid)            # ayni ZIP icinde iki kez gelirse de bir kez ekle
             $faturaYeni++
             foreach ($s in $satirlar) { $yeniSatir.Add($s) }
         }
         $ozet = "XML: $($xmls.Count), yeni fatura: $faturaYeni ($($yeniSatir.Count) kalem), zaten tabloda: $faturaVar, fatura olmayan XML: $faturaDegil"
+        if ($faturaKalan) { $ozet += ", sonraya kalan (-Adet $Adet): $faturaKalan" }
         if ($Deneme) { Write-Log "[DENEME] $($Zip.Name) -> $ozet (SQL'e yazılmadı)"; return }
 
         if ($yeniSatir.Count -gt 0) {
@@ -488,6 +494,11 @@ function Invoke-Zip($Zip, $Conn, $Schema) {
                 $bc.WriteToServer($dt)
                 $tran.Commit()
             } catch { try { $tran.Rollback() } catch {}; throw }
+        }
+        if ($faturaKalan) {
+            # Test modu: ZIP Gelen'de kalir; -Adet olmadan calistirinca kalan faturalar yazilir (yazilanlar UUID ile atlanir)
+            Write-Log "TEST $($Zip.Name) -> $ozet. ZIP Gelen'de bekliyor; kalanlar için -Adet olmadan çalıştırın."
+            return
         }
         $hedef = Join-Path $dir.Islenen ('{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Zip.Name)
         Move-Item -LiteralPath $Zip.FullName -Destination $hedef

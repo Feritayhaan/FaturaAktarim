@@ -233,8 +233,9 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
    ```powershell
    .\Calistir.bat -Deneme
    ```
-4. Gerçek aktarım: `Calistir.bat`'a çift tıklayın.
-5. Otomatik çalışma (5 dakikada bir):
+4. Kontrollü ilk aktarım (isteğe bağlı): `.\Calistir.bat -Adet 1` → sadece 1 fatura yazılır, ZIP `Gelen`'de kalır. Tabloda kontrol edin.
+5. Gerçek aktarım: `Calistir.bat`'a çift tıklayın (kalanlar yazılır, zaten yazılan atlanır).
+6. Otomatik çalışma (5 dakikada bir):
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\Zamanlayici_Kur.ps1
    ```
@@ -251,6 +252,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
+| v1.3.3 | Test için `-Adet N`: her ZIP'ten sadece N yeni fatura yazılır, ZIP `Gelen`'de kalır; `-Adet` olmadan çalıştırınca kalanlar yazılır (`Servisten_Cek.bat -Adet 1`, `Calistir.bat -Adet 1`) |
 | v1.3.2 | SQL girişi: Windows kimliği ya da SQL kullanıcısı (`SqlKullanici` / `SqlSifre`; eski `Kullanici` / `Sifre` de okunur); boş sunucu/veritabanı ve eksik SQL şifresi için anlaşılır hata, bağlantı hatasında hangi kullanıcıyla denendiği yazılır. Program her klasörden çalışır: `ayarlar.json` programın yanında yoksa sırayla `C:\FaturaAktarim`, `%ProgramData%\FaturaAktarim`, `%APPDATA%\FaturaAktarim` ve komutun çalıştırıldığı klasörde aranır (Gelen/Log klasörleri `ayarlar.json`'ın bulunduğu yere açılır). `GetInvoice` içerik döndürmezse XML `GetInvoice_XML_List` ile çekilir; hiç içerik gelmezse gün başarılı sayılmaz |
 | v1.3.1 | `GetInvoice` isteği ICE dokümanına uyduruldu: `...Specified` bayrakları eklendi (yoksa servis tarih/limit filtresini yok sayabilir), `HEADER_ONLY` = `H`; varsayılan adres `integration.iceteknoloji.com.tr` |
 | v1.3.0 | Faturaları ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
