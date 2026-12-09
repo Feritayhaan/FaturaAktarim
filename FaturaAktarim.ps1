@@ -519,7 +519,7 @@ function New-SoapZarf([string]$Govde, $Oturum) {
 
 function Send-Soap([string]$Islem, [Xml.XmlDocument]$Zarf) {
     $bayt = $UTF8.GetBytes($Zarf.OuterXml)
-    $req = [Net.HttpWebRequest]::Create([string](Get-ServisAyar 'Adres' 'https://integration.teknobit.com.tr/integration.asmx'))
+    $req = [Net.HttpWebRequest]::Create([string](Get-ServisAyar 'Adres' 'https://integration.iceteknoloji.com.tr/integration.asmx'))
     $req.Method = 'POST'
     $req.ContentType = 'text/xml; charset=utf-8'
     $req.Headers.Add('SOAPAction', '"' + $TNS + $Islem + '"')
@@ -576,7 +576,7 @@ function Connect-Servis {
     if (-not $kul -or -not $sif) { throw 'ayarlar.json içinde Servis.Kullanici / Servis.Sifre boş.' }
     $esc = { param($v) [Security.SecurityElement]::Escape($v) }
     $govde = '<Login xmlns="http://tempuri.org/"><_Login_Request><UserName>' + (& $esc $kul) + '</UserName><Password>' + (& $esc $sif) +
-             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.3.0</Application_Version></_Login_Request></Login>'
+             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.3.1</Application_Version></_Login_Request></Login>'
     $c = Send-Soap 'Login' (New-SoapZarf $govde $null)
     $sonuc = Find-Yerel $c 'LoginResult'
     if ($null -eq $sonuc) { throw 'Servis Login yanıtı boş.' }
@@ -595,13 +595,15 @@ function Disconnect-Servis($Oturum) {
 function Get-ServisFaturalari($Oturum, [datetime]$Bas, [datetime]$Bit, [string]$Yon, $Liste) {
     $limit = [int](Get-ServisAyar 'Limit' 500)
     $yonXml = if ($Yon) { '<DIRECTION>' + [Security.SecurityElement]::Escape($Yon) + '</DIRECTION>' } else { '' }
-    # Eleman sirasi WSDL'deki sirayla ayni olmali (LIMIT, ..., START_DATE, END_DATE, READ_INCLUDED, PROCESSED_INCLUDED, DIRECTION)
+    # ICE e-Fatura Web Servis Dokumani 4.1: her filtrenin yanina "...Specified = true" gonderilmezse servis o filtreyi yok sayar.
+    # Eleman sirasi dokumandaki sirayla ayni olmali. HEADER_ONLY: "H" = UBL (icerik) de gelsin, "Y" = sadece baslik.
     $govde = '<GetInvoice xmlns="http://tempuri.org/"><GetInvoiceRequest><OTURUM/><INVOICE_SEARCH_KEY>' +
-             "<LIMIT>$limit</LIMIT>" +
-             '<START_DATE>' + $Bas.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE>' +
-             '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE>' +
-             '<READ_INCLUDED>true</READ_INCLUDED><PROCESSED_INCLUDED>true</PROCESSED_INCLUDED>' + $yonXml +
-             '</INVOICE_SEARCH_KEY><HEADER_ONLY>false</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
+             "<LIMIT>$limit</LIMIT><LIMITSpecified>true</LIMITSpecified>" +
+             '<START_DATE>' + $Bas.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE><START_DATESpecified>true</START_DATESpecified>' +
+             '<END_DATE>' + $Bit.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE><END_DATESpecified>true</END_DATESpecified>' +
+             '<READ_INCLUDED>true</READ_INCLUDED><READ_INCLUDEDSpecified>true</READ_INCLUDEDSpecified>' +
+             '<PROCESSED_INCLUDED>true</PROCESSED_INCLUDED><PROCESSED_INCLUDEDSpecified>true</PROCESSED_INCLUDEDSpecified>' + $yonXml +
+             '</INVOICE_SEARCH_KEY><HEADER_ONLY>H</HEADER_ONLY></GetInvoiceRequest></GetInvoice>'
     $c = Send-Soap 'GetInvoice' (New-SoapZarf $govde $Oturum)
     $sonuc = Find-Yerel $c 'GetInvoiceResult'
     if ($null -eq $sonuc) { $sonuc = $c.DocumentElement }

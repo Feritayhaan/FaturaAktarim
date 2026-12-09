@@ -132,14 +132,14 @@ flowchart LR
 | Ayar (`Servis` altında) | Varsayılan | Açıklama |
 |---|---|---|
 | `Aktif` | `false` | `true` → servisten çekme açık |
-| `Adres` | `https://integration.teknobit.com.tr/integration.asmx` | Servis adresi |
+| `Adres` | `https://integration.iceteknoloji.com.tr/integration.asmx` | Servis adresi |
 | `Kullanici` / `Sifre` | – | Entegratörün verdiği servis kullanıcısı (portal kullanıcısından farklı olabilir) |
 | `Yon` | boş | `OUT` giden, `IN` gelen, `IN,OUT` ikisi. Boşsa servisin varsayılanı |
 | `Saat` | `07:00` | Bu saatten önce çekmez |
 | `GeriGun` | `10` | Her gün kaç gün geriye taranacağı |
 | `Limit` | `500` | Tek istekte en fazla fatura |
 
-> **Doğrulanmamış noktalar:** Alan adları entegratörün WSDL'ine göre yazıldı ama gerçek servise karşı denenmedi. `DIRECTION` değerlerinin (`IN`/`OUT`) ve e-Arşiv faturalarının `GetInvoice` ile gelip gelmediği entegratörün dokümanından doğrulanmalı. Test adresi (`integrationtest.teknobit.com.tr`) `*.iceteknoloji.com.tr` sertifikası sunuyor; HTTPS ile o adrese bağlanırken sertifika hatası alınır.
+> **Doğrulama durumu:** `Login` / `GetInvoice` istekleri ICE'nin *e-Fatura Web Servis Dokümanı*'ndaki (bölüm 1.1 ve 4.1) örnek isteklerle birebir uyumludur (`DIRECTION` = `IN`/`OUT`, `LIMITSpecified` gibi `...Specified` bayrakları, `HEADER_ONLY` = `H`). Doküman `GetInvoice` **yanıtının** yapısını (`INVOICE` / `UUID` / `CONTENT`) göstermiyor; bu kısım hâlâ gerçek servise karşı denenmedi. e-Arşiv faturalarının `GetInvoice` ile gelip gelmediği de belli değil (dokümanda e-Arşiv için `Get_EDocument_Archive` ve `GetInvoice_List` + `FaturaTuru=EArsivGiden` var). Canlı adres `integration.iceteknoloji.com.tr`, test adresi `integrationtest.iceteknoloji.com.tr`.
 
 ## Klasör yapısı
 
@@ -250,6 +250,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
+| v1.3.1 | `GetInvoice` isteği ICE dokümanına uyduruldu: `...Specified` bayrakları eklendi (yoksa servis tarih/limit filtresini yok sayabilir), `HEADER_ONLY` = `H`; varsayılan adres `integration.iceteknoloji.com.tr` |
 | v1.3.0 | Faturaları ICE / Teknobit web servisinden (`integration.asmx`) günde bir kez otomatik çekme (`Servis` ayarları, `Servisten_Cek.bat`, `-ServisSimdi`) |
 | [v1.2.0](../../releases/tag/v1.2.0) | Log Markdown oldu (`Log\aktarim_YYYY-AA.md`: gün başlıkları, ✅ ℹ️ ⚠️ ❌ simgeleri); mesajlar Türkçe karakterli; bozuk ZIP için anlaşılır hata; README'ye adım adım "Basit anlatım" |
 | [v1.1.0](../../releases/tag/v1.1.0) | Çalışma klasörleri pakette hazır gelir. İşlenen ZIP'ler 30 gün sonra otomatik silinir (`IslenenSaklamaGun`); hatalı ZIP'ler için isteğe bağlı süre (`HataliSaklamaGun`); yarım kalan geçici klasörlerin temizliği |
