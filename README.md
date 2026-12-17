@@ -254,6 +254,7 @@ Paketin içinde ayar dosyası (`ayarlar.json`) yoktur; şablondan oluşturulur (
 
 | Sürüm | Değişiklik |
 |---|---|
+| v1.4.2 | İptal edilmiş e-Arşiv faturaları tabloya yazılmaz; atlananlar loga yazılır (tabloya yazıldıktan sonra iptal edilen fatura tablodan silinmez) |
 | v1.4.1 | e-Arşiv listesi `Get_Document_List` ile alınır (`Get_EDocument_Archive` güncel e-Arşiv belgelerini döndürmüyordu); belge durumları loga yazılır |
 | v1.4.0 | ZIP'siz tam aktarım için: giden e-Arşiv faturaları servisten (`Servis.EArsiv`); birden fazla şirket için ek servis hesapları (`Servis.EkHesaplar`). Bir hesap başarısız olursa diğerleri çekilir, gün başarılı sayılmaz |
 | v1.3.3 | Test için `-Adet N`: her ZIP'ten sadece N yeni fatura yazılır, ZIP `Gelen`'de kalır; `-Adet` olmadan çalıştırınca kalanlar yazılır (`Servisten_Cek.bat -Adet 1`, `Calistir.bat -Adet 1`) |

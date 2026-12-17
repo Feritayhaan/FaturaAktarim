@@ -662,7 +662,7 @@ function Connect-Servis {
     }
     $esc = { param($v) [Security.SecurityElement]::Escape($v) }
     $govde = '<Login xmlns="http://tempuri.org/"><_Login_Request><UserName>' + (& $esc $kul) + '</UserName><Password>' + (& $esc $sif) +
-             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.4.1</Application_Version></_Login_Request></Login>'
+             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.4.2</Application_Version></_Login_Request></Login>'
     $c = Send-Soap 'Login' (New-SoapZarf $govde $null)
     $sonuc = Find-Yerel $c 'LoginResult'
     if ($null -eq $sonuc) { throw 'Servis Login yanıtı boş.' }
@@ -766,18 +766,24 @@ function Get-ServisEArsiv($Oturum, [datetime]$Bas, [datetime]$Bugun, [string]$He
     }
     $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $uuidler = New-Object System.Collections.Generic.List[string]
-    $durumlar = @{}
+    $durumlar = @{}; $iptal = New-Object System.Collections.Generic.List[string]
     foreach ($d in @($sonuc.SelectNodes(".//*[local-name()='Document_Detail']"))) {
         $uuid = Get-YerelTxt $d 'UUID'
         if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
-        $uuidler.Add($uuid)
         $durum = Get-YerelTxt $d 'Status_Description'; if (-not $durum) { $durum = '?' }
         $durumlar[$durum] = 1 + [int]$durumlar[$durum]
+        # Iptal edilmis e-Arsiv faturalari tabloya yazilmaz ("IPTAL EDILDI ..."; "iptal reddedildi" gibi durumlar iptal sayilmaz)
+        $buyuk = $durum.ToUpperInvariant()
+        if ($buyuk.Contains('PTAL') -and -not $buyuk.Contains('RED')) {
+            $id = Get-YerelTxt $d 'ID'; $iptal.Add($(if ($id) { $id } else { $uuid })); continue
+        }
+        $uuidler.Add($uuid)
     }
-    if ($uuidler.Count) {
+    if ($gorulen.Count) {
         $dYazi = (@($durumlar.Keys | Sort-Object | ForEach-Object { '{0}: {1}' -f $_, $durumlar[$_] }) -join ', ')
-        Write-Log "Servis e-Arşiv: $($uuidler.Count) belge listelendi (durumlar: $dYazi)"
+        Write-Log "Servis e-Arşiv: $($gorulen.Count) belge listelendi (durumlar: $dYazi)"
     }
+    if ($iptal.Count) { Write-Log "Servis e-Arşiv: $($iptal.Count) iptal edilmiş belge atlandı: $($iptal -join ', ')" }
 
     # Icerik 1: GetInvoice_XML_List (e-Arsiv icin de calisirsa hizli yol). Hata verirse hepsi GetDocumnetData'ya kalir.
     $alinan = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
