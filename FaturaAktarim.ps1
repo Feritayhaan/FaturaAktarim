@@ -662,7 +662,7 @@ function Connect-Servis {
     }
     $esc = { param($v) [Security.SecurityElement]::Escape($v) }
     $govde = '<Login xmlns="http://tempuri.org/"><_Login_Request><UserName>' + (& $esc $kul) + '</UserName><Password>' + (& $esc $sif) +
-             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.4.0</Application_Version></_Login_Request></Login>'
+             '</Password><Application_Name>FaturaAktarim</Application_Name><Application_Version>1.4.1</Application_Version></_Login_Request></Login>'
     $c = Send-Soap 'Login' (New-SoapZarf $govde $null)
     $sonuc = Find-Yerel $c 'LoginResult'
     if ($null -eq $sonuc) { throw 'Servis Login yanıtı boş.' }
@@ -743,73 +743,90 @@ function Save-ServisIcerik([string]$Metin, [string]$Hedef, [string]$Ad) {
     return 1
 }
 
-# e-Arsiv (giden) faturalari. ICE e-Fatura dokumani 4.13 Get_EDocument_Archive (Type = EArsiv, GET_XML = true), gun gun.
-# Icerik (EDocumentData) bos gelirse belge 4.10 GetDocumnetData (type = EArsiv, get_xml) ile tek tek istenir.
+# e-Arsiv (giden) faturalari.
+#  1) Liste: ICE e-Fatura dokumani 4.12 Get_Document_List (Type = EArsiv, DateType = CreateDate) -> ID, UUID, durum.
+#     (4.13 Get_EDocument_Archive denendi: guncel e-Arsiv belgelerini dondurmedi.)
+#  2) Icerik: once 4.9 GetInvoice_XML_List (20'serli), gelmeyenler 4.10 GetDocumnetData (type = EArsiv, get_xml) ile tek tek.
 # Dondurdugu: @{ Sayi = yazilan XML; Bos = icerigi alinamayan; Toplam = servisin listeledigi belge }
 function Get-ServisEArsiv($Oturum, [datetime]$Bas, [datetime]$Bugun, [string]$Hedef) {
     New-Item -ItemType Directory -Force -Path $Hedef | Out-Null
-    $limit = [int](Get-ServisAyar 'Limit' 500)
-    $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $eksik = New-Object System.Collections.Generic.List[string]
-    $sayi = 0; $toplam = 0; $ornek = $false
-    for ($g = $Bas; $g -le $Bugun; $g = $g.AddDays(1)) {
-        $govde = '<Get_EDocument_Archive xmlns="http://tempuri.org/"><Request><OTURUM/>' +
-                 "<LIMIT>$limit</LIMIT>" +
-                 '<START_DATE>' + $g.ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</START_DATE>' +
-                 '<END_DATE>' + $g.AddDays(1).AddSeconds(-1).ToString('yyyy-MM-ddTHH:mm:ss', $INV) + '</END_DATE>' +
-                 '<Type>EArsiv</Type><GET_XML>true</GET_XML></Request></Get_EDocument_Archive>'
-        $c = Send-Soap 'Get_EDocument_Archive' (New-SoapZarf $govde $Oturum)
-        $sonuc = Find-Yerel $c 'Get_EDocument_ArchiveResult'
-        if ($null -eq $sonuc) { throw 'e-Arşiv: yanıtta Get_EDocument_ArchiveResult yok.' }
-        $ok = $sonuc.SelectSingleNode("*[local-name()='Success' or local-name()='success']")
-        if ($ok -and $ok.InnerText.Trim() -ieq 'false') {
-            $ayrinti = (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -ine 'Success' } |
-                ForEach-Object { $_.LocalName + '=' + $_.InnerText.Trim() }) -join '; ')
-            throw "e-Arşiv: servis $($g.ToString('dd.MM.yyyy')) için başarısız döndü ($ayrinti)"
-        }
-        $belgeler = @($sonuc.SelectNodes(".//*[local-name()='EDocumentArchive']"))
-        if ($belgeler.Count -ge $limit) {
-            Write-Log "Servis e-Arşiv: $($g.ToString('dd.MM.yyyy')) günü $limit belge sınırına ulaştı, eksik gelmiş olabilir (Servis.Limit'i büyütün)." 'UYARI'
-        }
-        foreach ($d in $belgeler) {
-            $u = $d.SelectSingleNode("*[local-name()='UUID']")
-            $uuid = if ($u) { $u.InnerText.Trim() } else { '' }
-            if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
-            $toplam++
-            $idNode = $d.SelectSingleNode("*[local-name()='ID']")
-            $ad = if ($idNode -and $idNode.InnerText.Trim()) { $idNode.InnerText.Trim() } else { $uuid }
-            $veri = $d.SelectSingleNode("*[local-name()='EDocumentData']")
-            if ($null -eq $veri -or -not $veri.InnerText.Trim()) {
-                if (-not $ornek) {
-                    $alanlar = (@($d.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}({1})' -f $_.LocalName, $_.InnerText.Length }) -join ', ')
-                    Write-Log "Servis e-Arşiv: içeriksiz belge örneği, alanlar (uzunluk): $alanlar" 'UYARI'
-                    $ornek = $true
-                }
-                $eksik.Add($uuid); continue
-            }
-            $n = Save-ServisIcerik $veri.InnerText $Hedef $ad
-            if ($n) { $sayi += $n } else { $eksik.Add($uuid) }
-        }
+    $govde = '<Get_Document_List xmlns="http://tempuri.org/"><Document_List_Request><OTURUM/><Type>EArsiv</Type>' +
+             '<START_DATE>' + $Bas.ToString('yyyy-MM-dd', $INV) + '</START_DATE>' +
+             '<END_DATE>' + $Bugun.AddDays(1).ToString('yyyy-MM-dd', $INV) + '</END_DATE>' +
+             '<DateType>CreateDate</DateType></Document_List_Request></Get_Document_List>'
+    $c = Send-Soap 'Get_Document_List' (New-SoapZarf $govde $Oturum)
+    $sonuc = Find-Yerel $c 'Get_Document_ListResult'
+    if ($null -eq $sonuc) { throw 'e-Arşiv: yanıtta Get_Document_ListResult yok.' }
+    $ok = $sonuc.SelectSingleNode("*[local-name()='Success' or local-name()='success']")
+    if ($ok -and $ok.InnerText.Trim() -ieq 'false') {
+        $ayrinti = (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -ine 'Success' } |
+            ForEach-Object { $_.LocalName + '=' + $_.InnerText.Trim() }) -join '; ')
+        if ($ayrinti.Length -gt 300) { $ayrinti = $ayrinti.Substring(0, 300) + '...' }
+        throw "e-Arşiv: Get_Document_List başarısız döndü ($ayrinti)"
     }
-    # Icerigi gelmeyenler: GetDocumnetData ile tek tek
-    $bos = 0; $ilkHata = $null
-    foreach ($uuid in $eksik) {
+    $gorulen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $uuidler = New-Object System.Collections.Generic.List[string]
+    $durumlar = @{}
+    foreach ($d in @($sonuc.SelectNodes(".//*[local-name()='Document_Detail']"))) {
+        $uuid = Get-YerelTxt $d 'UUID'
+        if (-not $uuid -or -not $gorulen.Add($uuid)) { continue }
+        $uuidler.Add($uuid)
+        $durum = Get-YerelTxt $d 'Status_Description'; if (-not $durum) { $durum = '?' }
+        $durumlar[$durum] = 1 + [int]$durumlar[$durum]
+    }
+    if ($uuidler.Count) {
+        $dYazi = (@($durumlar.Keys | Sort-Object | ForEach-Object { '{0}: {1}' -f $_, $durumlar[$_] }) -join ', ')
+        Write-Log "Servis e-Arşiv: $($uuidler.Count) belge listelendi (durumlar: $dYazi)"
+    }
+
+    # Icerik 1: GetInvoice_XML_List (e-Arsiv icin de calisirsa hizli yol). Hata verirse hepsi GetDocumnetData'ya kalir.
+    $alinan = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $sayi = 0
+    try {
+        for ($i = 0; $i -lt $uuidler.Count; $i += 20) {
+            $grup = @($uuidler[$i..([math]::Min($i + 19, $uuidler.Count - 1))])
+            $ettn = ($grup | ForEach-Object { '<string>' + [Security.SecurityElement]::Escape($_) + '</string>' }) -join ''
+            $govde = '<GetInvoice_XML_List xmlns="http://tempuri.org/"><getInvoice_ETTN_List><OTURUM/><ETTNs>' + $ettn + '</ETTNs></getInvoice_ETTN_List></GetInvoice_XML_List>'
+            $c = Send-Soap 'GetInvoice_XML_List' (New-SoapZarf $govde $Oturum)
+            $r = Find-Yerel $c 'GetInvoice_XML_ListResult'
+            $xmller = if ($r) { @($r.SelectNodes("*[local-name()='string']")) } else { @() }
+            $k = 0
+            foreach ($xn in $xmller) {
+                $txt = $xn.InnerText.Trim()
+                if (-not $txt -or $txt -notmatch '<cbc:UUID[^>]*>\s*([0-9A-Fa-f\-]{36})\s*<') { continue }
+                $u = $Matches[1]
+                if (-not $gorulen.Contains($u) -or -not $alinan.Add($u)) { continue }
+                $sayi += Save-ServisIcerik $txt $Hedef $u
+                $k++
+            }
+            if ($i -eq 0) { Write-Log "Servis e-Arşiv: GetInvoice_XML_List ilk grup: $($grup.Count) UUID istendi, $k e-Arşiv XML'i döndü" }
+            if ($i -eq 0 -and $k -eq 0) { break }       # ilk grupta hic donmediyse bu yol e-Arsiv icin calismiyor
+        }
+    } catch {
+        Write-Log "Servis e-Arşiv: GetInvoice_XML_List kullanılamadı, belgeler tek tek istenecek ($($_.Exception.Message))" 'UYARI'
+    }
+
+    # Icerik 2: kalanlar GetDocumnetData ile tek tek
+    $bos = 0; $ilkHata = $null; $tekTek = 0
+    foreach ($uuid in $uuidler) {
+        if ($alinan.Contains($uuid)) { continue }
+        $tekTek++
         $govde = '<GetDocumnetData xmlns="http://tempuri.org/"><DocumentDataRequest><type>EArsiv</type><uuid>' +
                  [Security.SecurityElement]::Escape($uuid) + '</uuid><get_xml>true</get_xml><get_html>false</get_html><get_pdf>false</get_pdf>' +
                  '<OTURUM/></DocumentDataRequest></GetDocumnetData>'
         $c = Send-Soap 'GetDocumnetData' (New-SoapZarf $govde $Oturum)
-        $sonuc = Find-Yerel $c 'GetDocumnetDataResult'
-        $xml = if ($sonuc) { Get-YerelTxt $sonuc 'xml_data' } else { $null }
+        $r = Find-Yerel $c 'GetDocumnetDataResult'
+        $xml = if ($r) { Get-YerelTxt $r 'xml_data' } else { $null }
         $n = if ($xml) { Save-ServisIcerik $xml $Hedef $uuid } else { 0 }
-        if ($n) { $sayi += $n; continue }
+        if ($n) { $sayi += $n; [void]$alinan.Add($uuid); continue }
         $bos++
         if (-not $ilkHata) {
-            $ilkHata = if ($sonuc) { (@($sonuc.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}={1}' -f $_.LocalName, $_.InnerText.Trim() }) -join '; ') } else { 'GetDocumnetDataResult yok' }
+            $ilkHata = if ($r) { (@($r.ChildNodes | Where-Object { $_.NodeType -eq 'Element' } | ForEach-Object { '{0}={1}' -f $_.LocalName, $_.InnerText.Trim() }) -join '; ') } else { 'GetDocumnetDataResult yok' }
             if ($ilkHata.Length -gt 300) { $ilkHata = $ilkHata.Substring(0, 300) + '...' }
         }
     }
-    if ($eksik.Count) { Write-Log "Servis e-Arşiv: $($eksik.Count) belgenin içeriği listede yoktu, GetDocumnetData ile istendi; alınamayan: $bos$(if ($ilkHata) { " (ilk yanıt: $ilkHata)" })" }
-    return @{ Sayi = $sayi; Bos = $bos; Toplam = $toplam }
+    if ($tekTek) { Write-Log "Servis e-Arşiv: $tekTek belge GetDocumnetData ile istendi; alınamayan: $bos$(if ($ilkHata) { " (ilk yanıt: $ilkHata)" })" }
+    return @{ Sayi = $sayi; Bos = $bos; Toplam = $uuidler.Count }
 }
 
 # Servisten ceker, faturalari ZIP olarak dondurur (FileInfo). Fatura yoksa $null.
