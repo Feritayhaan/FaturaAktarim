@@ -49,7 +49,9 @@ KURULUM (SQL Server'a erişen bilgisayarda)
        Calistir.bat -Deneme
      Ekranda "XML: ..., yeni fatura: ..., zaten tabloda: ..." görmelisiniz.
 
-4) Gerçek çalıştırma: Calistir.bat'a çift tıklayın.
+4) Kontrollü ilk aktarım (isteğe bağlı): Calistir.bat -Adet 1
+     Sadece 1 fatura yazılır, ZIP Gelen'de kalır. Tabloda kontrol edin.
+   Gerçek çalıştırma: Calistir.bat'a çift tıklayın (kalanlar yazılır, yazılmış olan atlanır).
 
 5) Otomatik çalışsın (her 5 dakikada bir Gelen klasörüne bakar):
      PowerShell'i açın, klasöre gidip:

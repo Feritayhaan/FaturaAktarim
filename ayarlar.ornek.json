@@ -16,6 +16,8 @@
         "Yon": "",
         "Saat": "07:00",
         "GeriGun": 10,
-        "Limit": 500
+        "Limit": 500,
+        "EArsiv": true,
+        "EkHesaplar": []
     }
 }
